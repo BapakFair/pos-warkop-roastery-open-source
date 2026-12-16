@@ -37,6 +37,25 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Configure Gradle Mirror & Cache (Prevent Maven Central 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+              }
+            }
+            repositories {
+              maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+            }
+          }
+          EOF
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v5
+
       - name: Resolve Release Version
         id: ver
         run: |
