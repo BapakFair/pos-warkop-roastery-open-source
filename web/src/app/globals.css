@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --color-espresso-950: #1a100c;
+  --color-espresso-900: #261710;
+  --color-espresso-800: #3a2318;
+  --color-espresso-700: #523222;
+  --color-espresso-600: #6f4530;
+  --color-cream-50: #fdfbf7;
+  --color-cream-100: #f8f3ea;
+  --color-cream-200: #efe5d4;
+  --color-cream-300: #e2d1b5;
+  --color-amber-bar: #d97706;
+  --color-terracotta-roastery: #b45309;
+}
+
+:root {
+  --background: #fdfbf7;
+  --foreground: #1a100c;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f8f3ea;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d6c3a5;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #6f4530;
+}
+
+/* Hide scrollbar for horizontal pill strips on mobile/tablet */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Full-size touch thumb for SliderCaptcha native range input on iOS Safari & Android Chrome */
+.slider-captcha-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  touch-action: pan-y;
+}
+.slider-captcha-range::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 48px;
+  background: transparent;
+}
+.slider-captcha-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 64px;
+  height: 48px;
+  background: rgba(0, 0, 0, 0.001);
+  border: 0;
+  cursor: grab;
+}
+.slider-captcha-range::-moz-range-track {
+  width: 100%;
+  height: 48px;
+  background: transparent;
+}
+.slider-captcha-range::-moz-range-thumb {
+  width: 64px;
+  height: 48px;
+  background: rgba(0, 0, 0, 0.001);
+  border: none;
+  cursor: grab;
+}
+
+/* Thermal Receipt Print Styling (58mm / 80mm) */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  #thermal-receipt-print-area,
+  #thermal-receipt-print-area * {
+    visibility: visible;
+  }
+
+  #thermal-receipt-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    max-width: 80mm;
+    margin: 0;
+    padding: 2mm;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  @page {
+    margin: 0;
+    size: auto;
+  }
+}

@@ -1,0 +1,33 @@
+name: Supabase Keep-Alive Ping (Kopi Rahayu)
+
+on:
+  schedule:
+    # Jalankan setiap 3 hari sekali pukul 02:00 UTC (09:00 WIB)
+    - cron: "0 2 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST API directly
+        env:
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          APP_KEEP_ALIVE_URL: ${{ secrets.APP_KEEP_ALIVE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+            echo "Pinging Supabase REST endpoint..."
+            curl -s -f -X GET "${SUPABASE_URL}/rest/v1/items?select=id&limit=1" \
+              -H "apikey: ${SUPABASE_ANON_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_ANON_KEY}"
+            echo "Supabase direct ping succeeded."
+          fi
+
+          if [ -n "$APP_KEEP_ALIVE_URL" ]; then
+            echo "Pinging App /api/cron/keep-alive endpoint..."
+            curl -s -f -X GET "${APP_KEEP_ALIVE_URL}" \
+              -H "Authorization: Bearer ${CRON_SECRET}"
+            echo "App keep-alive ping succeeded."
+          fi

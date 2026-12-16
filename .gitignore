@@ -1,0 +1,32 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Environment & Secrets (NEVER COMMIT)
+.env
+.env.local
+.env.*.local
+web/.env
+web/.env.local
+mobile-android/.env
+
+# Web (Next.js / Node)
+web/node_modules/
+web/.next/
+web/out/
+web/.vercel/
+*.tsbuildinfo
+
+# Mobile Android (Flutter / Gradle / Build Outputs)
+mobile-android/build/
+mobile-android/.dart_tool/
+mobile-android/.packages
+mobile-android/android/.gradle/
+mobile-android/android/local.properties
+mobile-android/android/app/build/
+*.apk
+*.aab
+*.jks
+*.keystore
