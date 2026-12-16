@@ -35,7 +35,7 @@ Alih-alih margin usaha habis untuk biaya langganan bulanan per-outlet, sistem in
 
 ---
 
-## Struktur Monorepo
+## Struktur Monorepo & Dokumentasi Detail
 
 ```text
 pos-warkop-roastery-open-source/
@@ -47,6 +47,11 @@ pos-warkop-roastery-open-source/
 └── .github/workflows/
     └── build-android-apk.yml    # CI otomatis build Android APK
 ```
+
+### Panduan Lengkap per Modul
+- **Dokumentasi Web POS & Admin:** [`web/README.md`](web/README.md) — struktur file detail, cara tambah/edit menu & varian harga, resep BOM, pembukuan pengeluaran COA, dan alur kasir Web.
+- **Dokumentasi Android Tablet Kasir:** [`mobile-android/README.md`](mobile-android/README.md) — struktur file Flutter, setup `.env` & build APK, pairing printer Bluetooth 58mm/80mm, Active Liveness, Open Bill Auto-Delta, dan Settlement Closing.
+- **Skema Database Supabase:** [`supabase/schema.sql`](supabase/schema.sql) & [`supabase/migration_expenses.sql`](supabase/migration_expenses.sql).
 
 ---
 
