@@ -596,31 +596,44 @@ export function ShiftSettlementModal({
 
   if (!open || !shift) return null;
 
-  // Hitung preview live dari transaksi hari ini pada area shift sejak checked_in_at
+  // Hitung preview live dari SELURUH transaksi (BAR & ROASTERY) sejak checked_in_at
   const checkedInMs = new Date(shift.checked_in_at).getTime();
-  let liveBills = 0;
-  let liveItems = 0;
-  let liveCash = 0;
-  let liveTransfer = 0;
-  let liveQris = 0;
+  const liveBar = { bills: 0, items: 0, cash: 0, transfer: 0, qris: 0, omzet: 0 };
+  const liveRoastery = {
+    bills: 0,
+    items: 0,
+    cash: 0,
+    transfer: 0,
+    qris: 0,
+    omzet: 0,
+  };
 
   for (const trx of todayTransactions) {
-    if (trx.area !== shift.area) continue;
     if (isTransactionVoided(trx.notes)) continue;
     if (new Date(trx.created_at).getTime() < checkedInMs) continue;
 
-    liveBills += 1;
+    const bucket = trx.area === "roastery" ? liveRoastery : liveBar;
+    bucket.bills += 1;
     const amt = Number(trx.total_amount) || 0;
-    if (trx.payment_method === "cash") liveCash += amt;
-    else if (trx.payment_method === "transfer") liveTransfer += amt;
-    else if (trx.payment_method === "qris") liveQris += amt;
+    if (trx.payment_method === "cash") bucket.cash += amt;
+    else if (trx.payment_method === "transfer") bucket.transfer += amt;
+    else if (trx.payment_method === "qris") bucket.qris += amt;
 
     for (const ti of trx.items || []) {
-      liveItems += Number(ti.qty) || 0;
+      bucket.items += Number(ti.qty) || 0;
     }
   }
 
-  const liveOmzet = liveCash + liveTransfer + liveQris;
+  liveBar.omzet = liveBar.cash + liveBar.transfer + liveBar.qris;
+  liveRoastery.omzet =
+    liveRoastery.cash + liveRoastery.transfer + liveRoastery.qris;
+
+  const liveBills = liveBar.bills + liveRoastery.bills;
+  const liveItems = liveBar.items + liveRoastery.items;
+  const liveCash = liveBar.cash + liveRoastery.cash;
+  const liveTransfer = liveBar.transfer + liveRoastery.transfer;
+  const liveQris = liveBar.qris + liveRoastery.qris;
+  const liveOmzet = liveBar.omzet + liveRoastery.omzet;
   const startingCash = Number(shift.starting_cash) || 0;
   const expectedDrawer = startingCash + liveCash;
   const actualDrawerNum =
@@ -705,7 +718,10 @@ export function ShiftSettlementModal({
               <div className="text-center">
                 <div className="text-sm font-extrabold">KOPI RAHAYU</div>
                 <div className="text-[10px] font-bold uppercase">
-                  SETTLEMENT CLOSING ({completedRecap.area.toUpperCase()})
+                  SETTLEMENT CLOSING HARIAN
+                </div>
+                <div className="text-[9px] font-bold uppercase">
+                  (BAR &amp; ROASTERY)
                 </div>
               </div>
               <div className="my-2 border-t border-dashed border-black" />
@@ -725,41 +741,106 @@ export function ShiftSettlementModal({
                   <span>{formatDateTime(completedRecap.closed_at)}</span>
                 </div>
               </div>
+
+              {/* BAGIAN 1: PENJUALAN BAR (KEDAI) */}
               <div className="my-2 border-t border-dashed border-black" />
-              <div className="space-y-1 text-[10px]">
+              <div className="space-y-0.5 text-[10px]">
+                <div className="font-extrabold uppercase">
+                  [1. PENJUALAN BAR (KEDAI)]
+                </div>
                 <div className="flex justify-between">
-                  <span>Jumlah Bill:</span>
+                  <span>Bill / Item:</span>
                   <span className="font-bold">
-                    {completedRecap.total_bills} transaksi
+                    {completedRecap.bar_summary.bills} bill /{" "}
+                    {completedRecap.bar_summary.items} item
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Jumlah Item:</span>
+                  <span>CASH:</span>
+                  <span>{formatRupiah(completedRecap.bar_summary.cash)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>TRANSFER:</span>
+                  <span>
+                    {formatRupiah(completedRecap.bar_summary.transfer)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>QRIS:</span>
+                  <span>{formatRupiah(completedRecap.bar_summary.qris)}</span>
+                </div>
+                <div className="flex justify-between border-t border-dotted border-black pt-0.5 font-bold">
+                  <span>Subtotal BAR:</span>
+                  <span>{formatRupiah(completedRecap.bar_summary.omzet)}</span>
+                </div>
+              </div>
+
+              {/* BAGIAN 2: PENJUALAN ROASTERY */}
+              <div className="my-2 border-t border-dashed border-black" />
+              <div className="space-y-0.5 text-[10px]">
+                <div className="font-extrabold uppercase">
+                  [2. PENJUALAN ROASTERY]
+                </div>
+                <div className="flex justify-between">
+                  <span>Bill / Item:</span>
                   <span className="font-bold">
-                    {completedRecap.total_items} item
+                    {completedRecap.roastery_summary.bills} bill /{" "}
+                    {completedRecap.roastery_summary.items} item
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>CASH:</span>
+                  <span>
+                    {formatRupiah(completedRecap.roastery_summary.cash)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>TRANSFER:</span>
+                  <span>
+                    {formatRupiah(completedRecap.roastery_summary.transfer)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>QRIS:</span>
+                  <span>
+                    {formatRupiah(completedRecap.roastery_summary.qris)}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t border-dotted border-black pt-0.5 font-bold">
+                  <span>Subtotal ROASTERY:</span>
+                  <span>
+                    {formatRupiah(completedRecap.roastery_summary.omzet)}
                   </span>
                 </div>
               </div>
-              <div className="my-2 border-t border-dashed border-black" />
+
+              {/* TOTAL GABUNGAN HARIAN */}
+              <div className="my-2 border-t-2 border-black" />
               <div className="space-y-1 text-[10px]">
-                <div className="flex justify-between">
-                  <span>Kas Starting:</span>
-                  <span>{formatRupiah(completedRecap.starting_cash)}</span>
+                <div className="font-extrabold uppercase">
+                  [TOTAL GABUNGAN HARIAN]
                 </div>
                 <div className="flex justify-between">
-                  <span>Bayar CASH:</span>
+                  <span>Total Bill / Item:</span>
+                  <span className="font-bold">
+                    {completedRecap.total_bills} bill /{" "}
+                    {completedRecap.total_items} item
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Total CASH:</span>
                   <span className="font-bold">
                     {formatRupiah(completedRecap.total_cash)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Bayar TRANSFER:</span>
+                  <span>Total TRANSFER:</span>
                   <span className="font-bold">
                     {formatRupiah(completedRecap.total_transfer)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Bayar QRIS:</span>
+                  <span>Total QRIS:</span>
                   <span className="font-bold">
                     {formatRupiah(completedRecap.total_qris)}
                   </span>
@@ -771,6 +852,10 @@ export function ShiftSettlementModal({
               </div>
               <div className="my-2 border-t border-dashed border-black" />
               <div className="space-y-1 text-[10px]">
+                <div className="flex justify-between">
+                  <span>Kas Starting:</span>
+                  <span>{formatRupiah(completedRecap.starting_cash)}</span>
+                </div>
                 <div className="flex justify-between">
                   <span>Estimasi Laci:</span>
                   <span>
@@ -840,7 +925,65 @@ export function ShiftSettlementModal({
               </div>
             )}
 
-            {/* Rekapitulasi Transaksi & Pembayaran */}
+            {/* Rincian Terpisah: 1) BAR (Kedai) & 2) ROASTERY */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-[11px]">
+                <div className="mb-1.5 font-extrabold text-amber-950 uppercase">
+                  1. Penjualan BAR ({liveBar.bills} Bill • {liveBar.items} Item)
+                </div>
+                <div className="space-y-0.5 text-[#3a2318]">
+                  <div className="flex justify-between">
+                    <span>CASH</span>
+                    <span className="font-bold">{formatRupiah(liveBar.cash)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>TRANSFER</span>
+                    <span className="font-bold">{formatRupiah(liveBar.transfer)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>QRIS</span>
+                    <span className="font-bold">{formatRupiah(liveBar.qris)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-amber-200 pt-1 font-extrabold text-amber-950">
+                    <span>Subtotal BAR</span>
+                    <span>{formatRupiah(liveBar.omzet)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-3 text-[11px]">
+                <div className="mb-1.5 font-extrabold text-orange-950 uppercase">
+                  2. Penjualan ROASTERY ({liveRoastery.bills} Bill •{" "}
+                  {liveRoastery.items} Item)
+                </div>
+                <div className="space-y-0.5 text-[#3a2318]">
+                  <div className="flex justify-between">
+                    <span>CASH</span>
+                    <span className="font-bold">
+                      {formatRupiah(liveRoastery.cash)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>TRANSFER</span>
+                    <span className="font-bold">
+                      {formatRupiah(liveRoastery.transfer)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>QRIS</span>
+                    <span className="font-bold">
+                      {formatRupiah(liveRoastery.qris)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t border-orange-200 pt-1 font-extrabold text-orange-950">
+                    <span>Subtotal ROASTERY</span>
+                    <span>{formatRupiah(liveRoastery.omzet)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Rekapitulasi Gabungan */}
             <div className="grid grid-cols-2 gap-2.5">
               <div className="rounded-xl border border-[#e2d1b5] bg-white p-3">
                 <div className="text-[10px] font-bold text-[#6f4530] uppercase">

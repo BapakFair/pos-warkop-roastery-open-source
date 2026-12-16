@@ -656,30 +656,45 @@ class _ShiftSettlementDialogState extends State<ShiftSettlementDialog> {
     final pos = context.watch<PosProvider>();
     final shift = widget.shift;
 
-    int liveBills = 0;
-    int liveItems = 0;
-    double liveCash = 0;
-    double liveTransfer = 0;
-    double liveQris = 0;
+    int barBills = 0, barItems = 0;
+    double barCash = 0, barTransfer = 0, barQris = 0;
+    int rstBills = 0, rstItems = 0;
+    double rstCash = 0, rstTransfer = 0, rstQris = 0;
 
     final checkedInDt = DateTime.tryParse(shift.checkedInAt);
     for (final trx in pos.todayTransactions) {
-      if (trx.area != shift.area) continue;
       if (parseVoidTransactionNotes(trx.notes).isVoided) continue;
       final trxDt = DateTime.tryParse(trx.createdAt);
       if (checkedInDt != null && trxDt != null && trxDt.isBefore(checkedInDt)) {
         continue;
       }
-      liveBills++;
-      if (trx.paymentMethod == 'cash') liveCash += trx.totalAmount;
-      if (trx.paymentMethod == 'transfer') liveTransfer += trx.totalAmount;
-      if (trx.paymentMethod == 'qris') liveQris += trx.totalAmount;
+      int qtySum = 0;
       for (final ti in trx.items) {
-        liveItems += ti.qty.toInt();
+        qtySum += ti.qty.toInt();
+      }
+      if (trx.area == 'roastery') {
+        rstBills++;
+        rstItems += qtySum;
+        if (trx.paymentMethod == 'cash') rstCash += trx.totalAmount;
+        if (trx.paymentMethod == 'transfer') rstTransfer += trx.totalAmount;
+        if (trx.paymentMethod == 'qris') rstQris += trx.totalAmount;
+      } else {
+        barBills++;
+        barItems += qtySum;
+        if (trx.paymentMethod == 'cash') barCash += trx.totalAmount;
+        if (trx.paymentMethod == 'transfer') barTransfer += trx.totalAmount;
+        if (trx.paymentMethod == 'qris') barQris += trx.totalAmount;
       }
     }
 
-    final liveOmzet = liveCash + liveTransfer + liveQris;
+    final barOmzet = barCash + barTransfer + barQris;
+    final rstOmzet = rstCash + rstTransfer + rstQris;
+    final liveBills = barBills + rstBills;
+    final liveItems = barItems + rstItems;
+    final liveCash = barCash + rstCash;
+    final liveTransfer = barTransfer + rstTransfer;
+    final liveQris = barQris + rstQris;
+    final liveOmzet = barOmzet + rstOmzet;
     final expectedDrawer = shift.startingCash + liveCash;
     final actualDrawer = _actualCashCtrl.text.isEmpty
         ? expectedDrawer
@@ -744,22 +759,37 @@ class _ShiftSettlementDialogState extends State<ShiftSettlementDialog> {
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
                   ),
                   const SizedBox(height: 12),
-                  _summaryRow(
-                      'Jumlah Bill', '${_completedRecap!.totalBills} Bill'),
-                  _summaryRow(
-                      'Jumlah Item', '${_completedRecap!.totalItems} Item'),
-                  _summaryRow('Kas Starting',
-                      formatRupiah(_completedRecap!.startingCash)),
-                  _summaryRow('Pembayaran CASH',
-                      formatRupiah(_completedRecap!.totalCash)),
-                  _summaryRow('Pembayaran TRANSFER',
-                      formatRupiah(_completedRecap!.totalTransfer)),
-                  _summaryRow('Pembayaran QRIS',
-                      formatRupiah(_completedRecap!.totalQris)),
+                  const Text('1. PENJUALAN BAR (KEDAI)',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.amberBar)),
+                  _summaryRow('BAR Bill / Item',
+                      '${_completedRecap!.barSummary.bills} Bill / ${_completedRecap!.barSummary.items} Item'),
+                  _summaryRow('BAR CASH / TRF / QRIS',
+                      '${formatRupiah(_completedRecap!.barSummary.cash)} / ${formatRupiah(_completedRecap!.barSummary.transfer)} / ${formatRupiah(_completedRecap!.barSummary.qris)}'),
+                  _summaryRow('Subtotal BAR',
+                      formatRupiah(_completedRecap!.barSummary.omzet),
+                      bold: true),
                   const Divider(),
-                  _summaryRow('TOTAL OMZET',
+                  const Text('2. PENJUALAN ROASTERY',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.terracottaRoastery)),
+                  _summaryRow('ROASTERY Bill / Item',
+                      '${_completedRecap!.roasterySummary.bills} Bill / ${_completedRecap!.roasterySummary.items} Item'),
+                  _summaryRow('RST CASH / TRF / QRIS',
+                      '${formatRupiah(_completedRecap!.roasterySummary.cash)} / ${formatRupiah(_completedRecap!.roasterySummary.transfer)} / ${formatRupiah(_completedRecap!.roasterySummary.qris)}'),
+                  _summaryRow('Subtotal ROASTERY',
+                      formatRupiah(_completedRecap!.roasterySummary.omzet),
+                      bold: true),
+                  const Divider(),
+                  _summaryRow('TOTAL OMZET GABUNGAN',
                       formatRupiah(_completedRecap!.totalOmzet),
                       bold: true),
+                  _summaryRow('Total CASH / TRF / QRIS',
+                      '${formatRupiah(_completedRecap!.totalCash)} / ${formatRupiah(_completedRecap!.totalTransfer)} / ${formatRupiah(_completedRecap!.totalQris)}'),
                   _summaryRow('Selisih Laci Kas',
                       formatRupiah(_completedRecap!.cashVariance),
                       bold: true),
@@ -816,24 +846,42 @@ class _ShiftSettlementDialogState extends State<ShiftSettlementDialog> {
                       border: Border.all(color: AppColors.cream300),
                     ),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _summaryRow('Jumlah Transaksi Bill', '$liveBills Bill',
-                            bold: true),
-                        _summaryRow('Total Jumlah Item', '$liveItems Item',
+                        const Text('1. PENJUALAN BAR (KEDAI)',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.amberBar)),
+                        _summaryRow('Bill / Item', '$barBills Bill / $barItems Item'),
+                        _summaryRow('CASH / TRF / QRIS',
+                            '${formatRupiah(barCash)} / ${formatRupiah(barTransfer)} / ${formatRupiah(barQris)}'),
+                        _summaryRow('Subtotal BAR', formatRupiah(barOmzet),
                             bold: true),
                         const Divider(),
+                        const Text('2. PENJUALAN ROASTERY',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.terracottaRoastery)),
+                        _summaryRow('Bill / Item', '$rstBills Bill / $rstItems Item'),
+                        _summaryRow('CASH / TRF / QRIS',
+                            '${formatRupiah(rstCash)} / ${formatRupiah(rstTransfer)} / ${formatRupiah(rstQris)}'),
+                        _summaryRow('Subtotal ROASTERY', formatRupiah(rstOmzet),
+                            bold: true),
+                        const Divider(),
+                        _summaryRow('Total Gabungan ($liveBills Bill)',
+                            formatRupiah(liveOmzet),
+                            bold: true),
                         _summaryRow('Kas Starting (Modal Laci)',
                             formatRupiah(shift.startingCash)),
                         _summaryRow(
-                            'Pembayaran CASH', formatRupiah(liveCash)),
-                        _summaryRow('Pembayaran TRANSFER',
+                            'Total CASH (Gabungan)', formatRupiah(liveCash)),
+                        _summaryRow('Total TRANSFER (Gabungan)',
                             formatRupiah(liveTransfer)),
                         _summaryRow(
-                            'Pembayaran QRIS', formatRupiah(liveQris)),
+                            'Total QRIS (Gabungan)', formatRupiah(liveQris)),
                         const Divider(),
-                        _summaryRow(
-                            'TOTAL OMZET SHIFT', formatRupiah(liveOmzet),
-                            bold: true),
                         _summaryRow('Estimasi Tunai di Laci',
                             formatRupiah(expectedDrawer),
                             bold: true),

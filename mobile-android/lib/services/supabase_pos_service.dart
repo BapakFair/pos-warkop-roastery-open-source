@@ -551,37 +551,73 @@ class SupabasePosService {
 
     final rows = await _client
         .from('transactions')
-        .select('id, total_amount, payment_method, notes, created_at, items:transaction_items(qty)')
-        .eq('area', shift.area)
+        .select(
+            'id, area, total_amount, payment_method, notes, created_at, items:transaction_items(qty)')
         .gte('created_at', shift.checkedInAt)
         .lte('created_at', closedAt);
 
-    int totalBills = 0;
-    int totalItems = 0;
-    double totalCash = 0;
-    double totalTransfer = 0;
-    double totalQris = 0;
+    int barBills = 0, barItems = 0;
+    double barCash = 0, barTransfer = 0, barQris = 0;
+    int rstBills = 0, rstItems = 0;
+    double rstCash = 0, rstTransfer = 0, rstQris = 0;
 
     for (final trx in (rows as List)) {
       final voidMeta = parseVoidTransactionNotes(trx['notes']?.toString());
       if (voidMeta.isVoided) continue;
 
-      totalBills++;
+      final isRoastery = (trx['area'] ?? 'bar').toString() == 'roastery';
       final amt = (trx['total_amount'] as num?)?.toDouble() ?? 0;
       final pm = (trx['payment_method'] ?? '').toString();
-      if (pm == 'cash') {
-        totalCash += amt;
-      } else if (pm == 'transfer') {
-        totalTransfer += amt;
-      } else if (pm == 'qris') {
-        totalQris += amt;
+      int qtySum = 0;
+      for (final ti in ((trx['items'] as List?) ?? [])) {
+        qtySum += ((ti['qty'] as num?)?.toInt() ?? 0);
       }
 
-      for (final ti in ((trx['items'] as List?) ?? [])) {
-        totalItems += ((ti['qty'] as num?)?.toInt() ?? 0);
+      if (isRoastery) {
+        rstBills++;
+        rstItems += qtySum;
+        if (pm == 'cash') {
+          rstCash += amt;
+        } else if (pm == 'transfer') {
+          rstTransfer += amt;
+        } else if (pm == 'qris') {
+          rstQris += amt;
+        }
+      } else {
+        barBills++;
+        barItems += qtySum;
+        if (pm == 'cash') {
+          barCash += amt;
+        } else if (pm == 'transfer') {
+          barTransfer += amt;
+        } else if (pm == 'qris') {
+          barQris += amt;
+        }
       }
     }
 
+    final barSummary = AreaSettlementSummaryModel(
+      bills: barBills,
+      items: barItems,
+      cash: barCash,
+      transfer: barTransfer,
+      qris: barQris,
+      omzet: barCash + barTransfer + barQris,
+    );
+    final roasterySummary = AreaSettlementSummaryModel(
+      bills: rstBills,
+      items: rstItems,
+      cash: rstCash,
+      transfer: rstTransfer,
+      qris: rstQris,
+      omzet: rstCash + rstTransfer + rstQris,
+    );
+
+    final totalBills = barBills + rstBills;
+    final totalItems = barItems + rstItems;
+    final totalCash = barCash + rstCash;
+    final totalTransfer = barTransfer + rstTransfer;
+    final totalQris = barQris + rstQris;
     final totalOmzet = totalCash + totalTransfer + totalQris;
     final expectedDrawer = shift.startingCash + totalCash;
     final variance = actualDrawerCash - expectedDrawer;
@@ -614,6 +650,8 @@ class SupabasePosService {
       checkedInAt: shift.checkedInAt,
       closedAt: closedAt,
       startingCash: shift.startingCash,
+      barSummary: barSummary,
+      roasterySummary: roasterySummary,
       totalBills: totalBills,
       totalItems: totalItems,
       totalCash: totalCash,

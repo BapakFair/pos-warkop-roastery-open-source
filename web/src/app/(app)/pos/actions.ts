@@ -367,6 +367,15 @@ function getAdminOrServerClient() {
   return null;
 }
 
+export interface AreaSettlementSummary {
+  bills: number;
+  items: number;
+  cash: number;
+  transfer: number;
+  qris: number;
+  omzet: number;
+}
+
 export interface SettlementRecapData {
   shift_id: string;
   area: BusinessArea;
@@ -374,6 +383,8 @@ export interface SettlementRecapData {
   checked_in_at: string;
   closed_at: string;
   starting_cash: number;
+  bar_summary: AreaSettlementSummary;
+  roastery_summary: AreaSettlementSummary;
   total_bills: number;
   total_items: number;
   total_cash: number;
@@ -531,40 +542,60 @@ export async function settleCashierShiftAction(payload: {
   const client = getAdminOrServerClient() || (await createClient());
   const closedAt = new Date().toISOString();
 
-  // Hitung rekapitulasi transaksi aktif (non-VOID) sejak waktu Check-In shift ini
+  // Hitung rekapitulasi SELURUH transaksi aktif (BAR & ROASTERY, non-VOID) sejak waktu Check-In shift ini
   const { data: shiftTrxs } = await client
     .from("transactions")
     .select(
       `
-        id, total_amount, payment_method, notes, created_at,
+        id, area, total_amount, payment_method, notes, created_at,
         items:transaction_items(qty)
       `
     )
-    .eq("area", payload.area)
     .gte("created_at", payload.checked_in_at)
     .lte("created_at", closedAt);
 
-  let totalBills = 0;
-  let totalItems = 0;
-  let totalCash = 0;
-  let totalTransfer = 0;
-  let totalQris = 0;
+  const barSummary: AreaSettlementSummary = {
+    bills: 0,
+    items: 0,
+    cash: 0,
+    transfer: 0,
+    qris: 0,
+    omzet: 0,
+  };
+  const roasterySummary: AreaSettlementSummary = {
+    bills: 0,
+    items: 0,
+    cash: 0,
+    transfer: 0,
+    qris: 0,
+    omzet: 0,
+  };
 
   for (const trx of shiftTrxs || []) {
     if (isTransactionVoided(trx.notes)) continue;
-    totalBills += 1;
+    const bucket = trx.area === "roastery" ? roasterySummary : barSummary;
+    bucket.bills += 1;
     const amt = Number(trx.total_amount) || 0;
-    if (trx.payment_method === "cash") totalCash += amt;
-    else if (trx.payment_method === "transfer") totalTransfer += amt;
-    else if (trx.payment_method === "qris") totalQris += amt;
+    if (trx.payment_method === "cash") bucket.cash += amt;
+    else if (trx.payment_method === "transfer") bucket.transfer += amt;
+    else if (trx.payment_method === "qris") bucket.qris += amt;
 
     const lineItems = (trx.items as { qty: number }[]) || [];
     for (const li of lineItems) {
-      totalItems += Number(li.qty) || 0;
+      bucket.items += Number(li.qty) || 0;
     }
   }
 
-  const totalOmzet = totalCash + totalTransfer + totalQris;
+  barSummary.omzet = barSummary.cash + barSummary.transfer + barSummary.qris;
+  roasterySummary.omzet =
+    roasterySummary.cash + roasterySummary.transfer + roasterySummary.qris;
+
+  const totalBills = barSummary.bills + roasterySummary.bills;
+  const totalItems = barSummary.items + roasterySummary.items;
+  const totalCash = barSummary.cash + roasterySummary.cash;
+  const totalTransfer = barSummary.transfer + roasterySummary.transfer;
+  const totalQris = barSummary.qris + roasterySummary.qris;
+  const totalOmzet = barSummary.omzet + roasterySummary.omzet;
   const startingCash = Math.max(0, Number(payload.starting_cash) || 0);
   const expectedDrawerCash = startingCash + totalCash;
   const actualDrawerCash = Math.max(0, Number(payload.actual_drawer_cash) || 0);
@@ -601,6 +632,8 @@ export async function settleCashierShiftAction(payload: {
     checked_in_at: payload.checked_in_at,
     closed_at: closedAt,
     starting_cash: startingCash,
+    bar_summary: barSummary,
+    roastery_summary: roasterySummary,
     total_bills: totalBills,
     total_items: totalItems,
     total_cash: totalCash,

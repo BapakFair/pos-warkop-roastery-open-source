@@ -611,6 +611,24 @@ class CashierShiftModel {
   }
 }
 
+class AreaSettlementSummaryModel {
+  final int bills;
+  final int items;
+  final double cash;
+  final double transfer;
+  final double qris;
+  final double omzet;
+
+  const AreaSettlementSummaryModel({
+    required this.bills,
+    required this.items,
+    required this.cash,
+    required this.transfer,
+    required this.qris,
+    required this.omzet,
+  });
+}
+
 class SettlementRecapModel {
   final String shiftId;
   final String area;
@@ -618,6 +636,8 @@ class SettlementRecapModel {
   final String checkedInAt;
   final String closedAt;
   final double startingCash;
+  final AreaSettlementSummaryModel barSummary;
+  final AreaSettlementSummaryModel roasterySummary;
   final int totalBills;
   final int totalItems;
   final double totalCash;
@@ -636,6 +656,8 @@ class SettlementRecapModel {
     required this.checkedInAt,
     required this.closedAt,
     required this.startingCash,
+    required this.barSummary,
+    required this.roasterySummary,
     required this.totalBills,
     required this.totalItems,
     required this.totalCash,

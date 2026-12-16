@@ -451,41 +451,101 @@ class ThermalPrinterService {
       profile,
     );
 
+    String safeAscii(String input) =>
+        input.replaceAll(RegExp(r'[^\x20-\x7E]'), '-');
+
     final List<int> bytes = [];
     bytes.addAll(generator.text(
       'KOPI RAHAYU',
       styles: const PosStyles(align: PosAlign.center, bold: true),
     ));
     bytes.addAll(generator.text(
-      'SETTLEMENT CLOSING (${recap.area.toUpperCase()})',
+      'SETTLEMENT CLOSING HARIAN',
+      styles: const PosStyles(align: PosAlign.center, bold: true),
+    ));
+    bytes.addAll(generator.text(
+      '(BAR & ROASTERY)',
       styles: const PosStyles(align: PosAlign.center, bold: true),
     ));
     bytes.addAll(generator.hr());
-    bytes.addAll(generator.text('Kasir   : ${recap.cashierName}'));
-    bytes.addAll(generator.text('CheckIn : ${formatDateTime(recap.checkedInAt)}'));
-    bytes.addAll(generator.text('Closing : ${formatDateTime(recap.closedAt)}'));
+    bytes.addAll(generator.text('Kasir   : ${safeAscii(recap.cashierName)}'));
+    bytes.addAll(
+        generator.text('CheckIn : ${safeAscii(formatDateTime(recap.checkedInAt))}'));
+    bytes.addAll(
+        generator.text('Closing : ${safeAscii(formatDateTime(recap.closedAt))}'));
+
+    // BAGIAN 1: PENJUALAN BAR (KEDAI)
     bytes.addAll(generator.hr());
-    bytes.addAll(generator.text('Jumlah Bill : ${recap.totalBills} transaksi'));
-    bytes.addAll(generator.text('Jumlah Item : ${recap.totalItems} item'));
-    bytes.addAll(generator.hr());
-    bytes.addAll(generator.text('Kas Starting : ${formatRupiah(recap.startingCash)}'));
-    bytes.addAll(generator.text('Bayar CASH   : ${formatRupiah(recap.totalCash)}'));
-    bytes.addAll(generator.text('Bayar TRF    : ${formatRupiah(recap.totalTransfer)}'));
-    bytes.addAll(generator.text('Bayar QRIS   : ${formatRupiah(recap.totalQris)}'));
     bytes.addAll(generator.text(
-      'TOTAL OMZET  : ${formatRupiah(recap.totalOmzet)}',
+      '[1. PENJUALAN BAR (KEDAI)]',
       styles: const PosStyles(bold: true),
     ));
+    bytes.addAll(generator.text(
+        'Bill/Item : ${recap.barSummary.bills} bill / ${recap.barSummary.items} item'));
+    bytes.addAll(
+        generator.text('CASH      : ${formatRupiah(recap.barSummary.cash)}'));
+    bytes.addAll(generator
+        .text('TRANSFER  : ${formatRupiah(recap.barSummary.transfer)}'));
+    bytes.addAll(
+        generator.text('QRIS      : ${formatRupiah(recap.barSummary.qris)}'));
+    bytes.addAll(generator.text(
+      'Sub. BAR  : ${formatRupiah(recap.barSummary.omzet)}',
+      styles: const PosStyles(bold: true),
+    ));
+
+    // BAGIAN 2: PENJUALAN ROASTERY
     bytes.addAll(generator.hr());
-    bytes.addAll(generator.text('Est. Laci    : ${formatRupiah(recap.expectedDrawerCash)}'));
-    bytes.addAll(generator.text('Aktual Laci  : ${formatRupiah(recap.actualDrawerCash)}'));
+    bytes.addAll(generator.text(
+      '[2. PENJUALAN ROASTERY]',
+      styles: const PosStyles(bold: true),
+    ));
+    bytes.addAll(generator.text(
+        'Bill/Item : ${recap.roasterySummary.bills} bill / ${recap.roasterySummary.items} item'));
+    bytes.addAll(generator
+        .text('CASH      : ${formatRupiah(recap.roasterySummary.cash)}'));
+    bytes.addAll(generator
+        .text('TRANSFER  : ${formatRupiah(recap.roasterySummary.transfer)}'));
+    bytes.addAll(generator
+        .text('QRIS      : ${formatRupiah(recap.roasterySummary.qris)}'));
+    bytes.addAll(generator.text(
+      'Sub. RST  : ${formatRupiah(recap.roasterySummary.omzet)}',
+      styles: const PosStyles(bold: true),
+    ));
+
+    // TOTAL GABUNGAN HARIAN
+    bytes.addAll(generator.hr());
+    bytes.addAll(generator.text(
+      '[TOTAL GABUNGAN HARIAN]',
+      styles: const PosStyles(bold: true),
+    ));
+    bytes.addAll(generator
+        .text('Total Bill  : ${recap.totalBills} transaksi (${recap.totalItems} item)'));
+    bytes.addAll(
+        generator.text('Total CASH  : ${formatRupiah(recap.totalCash)}'));
+    bytes.addAll(
+        generator.text('Total TRF   : ${formatRupiah(recap.totalTransfer)}'));
+    bytes.addAll(
+        generator.text('Total QRIS  : ${formatRupiah(recap.totalQris)}'));
+    bytes.addAll(generator.text(
+      'TOTAL OMZET : ${formatRupiah(recap.totalOmzet)}',
+      styles: const PosStyles(bold: true),
+    ));
+
+    // REKONSILIASI LACI KAS
+    bytes.addAll(generator.hr());
+    bytes.addAll(
+        generator.text('Kas Starting : ${formatRupiah(recap.startingCash)}'));
+    bytes.addAll(generator
+        .text('Est. Laci    : ${formatRupiah(recap.expectedDrawerCash)}'));
+    bytes.addAll(generator
+        .text('Aktual Laci  : ${formatRupiah(recap.actualDrawerCash)}'));
     bytes.addAll(generator.text(
       'Selisih Kas  : ${formatRupiah(recap.cashVariance)}',
       styles: const PosStyles(bold: true),
     ));
     if (recap.closingNotes.isNotEmpty) {
       bytes.addAll(generator.hr());
-      bytes.addAll(generator.text('Catatan: ${recap.closingNotes}'));
+      bytes.addAll(generator.text('Catatan: ${safeAscii(recap.closingNotes)}'));
     }
     bytes.addAll(generator.feed(3));
 
