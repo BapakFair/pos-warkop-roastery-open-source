@@ -1,4 +1,4 @@
-name: Build Android APK (POS Warkop & Roastery)
+name: Build & Release Android APK (POS Warkop & Roastery)
 
 on:
   push:
@@ -6,7 +6,12 @@ on:
     paths:
       - 'mobile-android/**'
       - '.github/workflows/build-android-apk.yml'
+    tags:
+      - 'v*'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -32,6 +37,17 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Resolve Release Version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/}"
+            echo "version=${TAG_VER}" >> "$GITHUB_OUTPUT"
+          else
+            PUB_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+            echo "version=v${PUB_VER}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install Dependencies
         run: flutter pub get
 
@@ -47,11 +63,20 @@ jobs:
 
       - name: Rename APK with Version
         run: |
-          APP_VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-          cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/POS-Warkop-Roastery-v${APP_VERSION}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "build/app/outputs/flutter-apk/POS-Warkop-Roastery-${{ steps.ver.outputs.version }}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pos-warkop-roastery-apk
-          path: mobile-android/build/app/outputs/flutter-apk/POS-Warkop-Roastery-v*.apk
+          name: pos-warkop-roastery-apk-${{ steps.ver.outputs.version }}
+          path: mobile-android/build/app/outputs/flutter-apk/POS-Warkop-Roastery-${{ steps.ver.outputs.version }}.apk
+
+      - name: Publish GitHub Release (Tag v* Only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Release ${{ github.ref_name }}
+          generate_release_notes: true
+          files: mobile-android/build/app/outputs/flutter-apk/POS-Warkop-Roastery-${{ steps.ver.outputs.version }}.apk

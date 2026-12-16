@@ -75,12 +75,17 @@ Output file siap install:
 mobile-android/build/app/outputs/flutter-apk/POS-Warkop-Roastery-v<versi>.apk
 ```
 
-### Build Otomatis via GitHub Actions
+### Build & GitHub Release Otomatis via GitHub Actions (Tag `v*`)
 Di repository GitHub Anda, buka **Settings → Secrets and variables → Actions** lalu tambahkan 2 secret:
 - `SUPABASE_URL`
 - `SUPABASE_ANON_KEY`
 
-Setiap kali ada perubahan di folder `mobile-android/`, workflow [`.github/workflows/build-android-apk.yml`](../.github/workflows/build-android-apk.yml) otomatis mem-build APK dan menyediakannya di tab **Actions → Artifacts**.
+- **Push biasa ke `main`:** workflow [`.github/workflows/build-android-apk.yml`](../.github/workflows/build-android-apk.yml) mem-build APK dan menyimpannya di tab **Actions → Artifacts** (tanpa membuat Release).
+- **Merilis versi resmi (GitHub Release + APK siap unduh + Release Notes otomatis):** cukup dorong *Semantic Versioning tag*:
+  ```bash
+  git tag v1.0.0
+  git push origin v1.0.0
+  ```
 
 ---
 
