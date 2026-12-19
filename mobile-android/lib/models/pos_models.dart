@@ -379,6 +379,7 @@ class TransactionItemModel {
   final String id;
   final String itemId;
   final String itemName;
+  final String? itemArea;
   final String unitName;
   final double qty;
   final double unitPrice;
@@ -389,6 +390,7 @@ class TransactionItemModel {
     required this.id,
     required this.itemId,
     required this.itemName,
+    this.itemArea,
     required this.unitName,
     required this.qty,
     required this.unitPrice,
@@ -402,6 +404,7 @@ class TransactionItemModel {
       id: json['id'].toString(),
       itemId: json['item_id'].toString(),
       itemName: (itemObj?['name'] ?? 'Item').toString(),
+      itemArea: itemObj?['area']?.toString(),
       unitName: (json['unit_name'] ?? 'pcs').toString(),
       qty: _toDouble(json['qty'], 1),
       unitPrice: _toDouble(json['unit_price'], 0),

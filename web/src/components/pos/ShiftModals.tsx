@@ -608,19 +608,69 @@ export function ShiftSettlementModal({
     omzet: 0,
   };
 
+  let liveUniqueBills = 0;
+
   for (const trx of todayTransactions) {
     if (isTransactionVoided(trx.notes)) continue;
     if (new Date(trx.created_at).getTime() < checkedInMs) continue;
 
-    const bucket = trx.area === "roastery" ? liveRoastery : liveBar;
-    bucket.bills += 1;
-    const amt = Number(trx.total_amount) || 0;
-    if (trx.payment_method === "cash") bucket.cash += amt;
-    else if (trx.payment_method === "transfer") bucket.transfer += amt;
-    else if (trx.payment_method === "qris") bucket.qris += amt;
+    liveUniqueBills += 1;
+    const totalAmt = Number(trx.total_amount) || 0;
+    let barQty = 0;
+    let rstQty = 0;
+    let barLineSub = 0;
+    let rstLineSub = 0;
 
     for (const ti of trx.items || []) {
-      bucket.items += Number(ti.qty) || 0;
+      const qty = Number(ti.qty) || 0;
+      const sub = Number(ti.subtotal) || 0;
+      const itemArea = ti.item?.area || trx.area;
+
+      if (itemArea === "roastery") {
+        rstQty += qty;
+        rstLineSub += sub;
+      } else {
+        barQty += qty;
+        barLineSub += sub;
+      }
+    }
+
+    const hasBar = barQty > 0;
+    const hasRst = rstQty > 0;
+    let barAmt = 0;
+    let rstAmt = 0;
+
+    if (hasBar && hasRst) {
+      const lineSum = barLineSub + rstLineSub;
+      if (lineSum > 0) {
+        rstAmt = Math.round((totalAmt * rstLineSub) / lineSum);
+        barAmt = totalAmt - rstAmt;
+      } else {
+        if (trx.area === "roastery") rstAmt = totalAmt;
+        else barAmt = totalAmt;
+      }
+      liveBar.bills += 1;
+      liveRoastery.bills += 1;
+    } else if (hasRst || (!hasBar && trx.area === "roastery")) {
+      rstAmt = totalAmt;
+      liveRoastery.bills += 1;
+    } else {
+      barAmt = totalAmt;
+      liveBar.bills += 1;
+    }
+
+    liveBar.items += barQty;
+    liveRoastery.items += rstQty;
+
+    if (trx.payment_method === "cash") {
+      liveBar.cash += barAmt;
+      liveRoastery.cash += rstAmt;
+    } else if (trx.payment_method === "transfer") {
+      liveBar.transfer += barAmt;
+      liveRoastery.transfer += rstAmt;
+    } else if (trx.payment_method === "qris") {
+      liveBar.qris += barAmt;
+      liveRoastery.qris += rstAmt;
     }
   }
 
@@ -628,7 +678,7 @@ export function ShiftSettlementModal({
   liveRoastery.omzet =
     liveRoastery.cash + liveRoastery.transfer + liveRoastery.qris;
 
-  const liveBills = liveBar.bills + liveRoastery.bills;
+  const liveBills = liveUniqueBills;
   const liveItems = liveBar.items + liveRoastery.items;
   const liveCash = liveBar.cash + liveRoastery.cash;
   const liveTransfer = liveBar.transfer + liveRoastery.transfer;
@@ -716,7 +766,7 @@ export function ShiftSettlementModal({
               className="mx-auto w-[58mm] max-w-full rounded-xl border border-dashed border-stone-400 bg-white p-4 font-mono text-[11px] text-black"
             >
               <div className="text-center">
-                <div className="text-sm font-extrabold">KOPI RAHAYU</div>
+                <div className="text-sm font-extrabold">WARKOP &amp; ROASTERY</div>
                 <div className="text-[10px] font-bold uppercase">
                   SETTLEMENT CLOSING HARIAN
                 </div>

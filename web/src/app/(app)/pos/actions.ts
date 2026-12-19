@@ -543,12 +543,18 @@ export async function settleCashierShiftAction(payload: {
   const closedAt = new Date().toISOString();
 
   // Hitung rekapitulasi SELURUH transaksi aktif (BAR & ROASTERY, non-VOID) sejak waktu Check-In shift ini
+  // Pemisahan BAR vs ROASTERY dilakukan PER-ITEM (berdasarkan item.area) sehingga transaksi campuran
+  // dalam 1 bill tetap tercatat terpisah sesuai pembukuan unit usahanya.
   const { data: shiftTrxs } = await client
     .from("transactions")
     .select(
       `
         id, area, total_amount, payment_method, notes, created_at,
-        items:transaction_items(qty)
+        items:transaction_items(
+          qty,
+          subtotal,
+          item:items(area)
+        )
       `
     )
     .gte("created_at", payload.checked_in_at)
@@ -571,18 +577,77 @@ export async function settleCashierShiftAction(payload: {
     omzet: 0,
   };
 
+  let uniqueTotalBills = 0;
+
   for (const trx of shiftTrxs || []) {
     if (isTransactionVoided(trx.notes)) continue;
-    const bucket = trx.area === "roastery" ? roasterySummary : barSummary;
-    bucket.bills += 1;
-    const amt = Number(trx.total_amount) || 0;
-    if (trx.payment_method === "cash") bucket.cash += amt;
-    else if (trx.payment_method === "transfer") bucket.transfer += amt;
-    else if (trx.payment_method === "qris") bucket.qris += amt;
+    uniqueTotalBills += 1;
 
-    const lineItems = (trx.items as { qty: number }[]) || [];
+    const totalAmt = Number(trx.total_amount) || 0;
+    const lineItems =
+      (trx.items as unknown as {
+        qty: number;
+        subtotal: number;
+        item?: { area?: string } | { area?: string }[] | null;
+      }[]) || [];
+
+    let barQty = 0;
+    let rstQty = 0;
+    let barLineSub = 0;
+    let rstLineSub = 0;
+
     for (const li of lineItems) {
-      bucket.items += Number(li.qty) || 0;
+      const qty = Number(li.qty) || 0;
+      const sub = Number(li.subtotal) || 0;
+      const itemRef = Array.isArray(li.item) ? li.item[0] : li.item;
+      const itemArea = itemRef?.area || trx.area;
+
+      if (itemArea === "roastery") {
+        rstQty += qty;
+        rstLineSub += sub;
+      } else {
+        barQty += qty;
+        barLineSub += sub;
+      }
+    }
+
+    const hasBar = barQty > 0;
+    const hasRst = rstQty > 0;
+
+    let barAmt = 0;
+    let rstAmt = 0;
+
+    if (hasBar && hasRst) {
+      const lineSum = barLineSub + rstLineSub;
+      if (lineSum > 0) {
+        rstAmt = Math.round((totalAmt * rstLineSub) / lineSum);
+        barAmt = totalAmt - rstAmt;
+      } else {
+        if (trx.area === "roastery") rstAmt = totalAmt;
+        else barAmt = totalAmt;
+      }
+      barSummary.bills += 1;
+      roasterySummary.bills += 1;
+    } else if (hasRst || (!hasBar && trx.area === "roastery")) {
+      rstAmt = totalAmt;
+      roasterySummary.bills += 1;
+    } else {
+      barAmt = totalAmt;
+      barSummary.bills += 1;
+    }
+
+    barSummary.items += barQty;
+    roasterySummary.items += rstQty;
+
+    if (trx.payment_method === "cash") {
+      barSummary.cash += barAmt;
+      roasterySummary.cash += rstAmt;
+    } else if (trx.payment_method === "transfer") {
+      barSummary.transfer += barAmt;
+      roasterySummary.transfer += rstAmt;
+    } else if (trx.payment_method === "qris") {
+      barSummary.qris += barAmt;
+      roasterySummary.qris += rstAmt;
     }
   }
 
@@ -590,7 +655,7 @@ export async function settleCashierShiftAction(payload: {
   roasterySummary.omzet =
     roasterySummary.cash + roasterySummary.transfer + roasterySummary.qris;
 
-  const totalBills = barSummary.bills + roasterySummary.bills;
+  const totalBills = uniqueTotalBills;
   const totalItems = barSummary.items + roasterySummary.items;
   const totalCash = barSummary.cash + roasterySummary.cash;
   const totalTransfer = barSummary.transfer + roasterySummary.transfer;

@@ -98,7 +98,7 @@ class SupabasePosService {
           cashier:profiles(full_name),
           items:transaction_items(
             *,
-            item:items(name, sku)
+            item:items(name, sku, area)
           )
         ''')
         .gte('created_at', startOfDay.toIso8601String())
@@ -208,6 +208,7 @@ class SupabasePosService {
               id: l.lineId,
               itemId: l.item.id,
               itemName: l.item.name,
+              itemArea: l.item.area,
               unitName: l.unitName,
               qty: l.qty.toDouble(),
               unitPrice: l.unitPrice,
@@ -552,10 +553,11 @@ class SupabasePosService {
     final rows = await _client
         .from('transactions')
         .select(
-            'id, area, total_amount, payment_method, notes, created_at, items:transaction_items(qty)')
+            'id, area, total_amount, payment_method, notes, created_at, items:transaction_items(qty, subtotal, item:items(area))')
         .gte('created_at', shift.checkedInAt)
         .lte('created_at', closedAt);
 
+    int uniqueBills = 0;
     int barBills = 0, barItems = 0;
     double barCash = 0, barTransfer = 0, barQris = 0;
     int rstBills = 0, rstItems = 0;
@@ -565,34 +567,69 @@ class SupabasePosService {
       final voidMeta = parseVoidTransactionNotes(trx['notes']?.toString());
       if (voidMeta.isVoided) continue;
 
-      final isRoastery = (trx['area'] ?? 'bar').toString() == 'roastery';
-      final amt = (trx['total_amount'] as num?)?.toDouble() ?? 0;
+      uniqueBills++;
+      final trxArea = (trx['area'] ?? 'bar').toString();
+      final totalAmt = (trx['total_amount'] as num?)?.toDouble() ?? 0;
       final pm = (trx['payment_method'] ?? '').toString();
-      int qtySum = 0;
+
+      int barQty = 0;
+      int rstQty = 0;
+      double barLineSub = 0;
+      double rstLineSub = 0;
+
       for (final ti in ((trx['items'] as List?) ?? [])) {
-        qtySum += ((ti['qty'] as num?)?.toInt() ?? 0);
+        final q = ((ti['qty'] as num?)?.toInt() ?? 0);
+        final sub = (ti['subtotal'] as num?)?.toDouble() ?? 0;
+        final itemObj = ti['item'] as Map?;
+        final itemArea = (itemObj?['area'] ?? trxArea).toString();
+        if (itemArea == 'roastery') {
+          rstQty += q;
+          rstLineSub += sub;
+        } else {
+          barQty += q;
+          barLineSub += sub;
+        }
       }
 
-      if (isRoastery) {
-        rstBills++;
-        rstItems += qtySum;
-        if (pm == 'cash') {
-          rstCash += amt;
-        } else if (pm == 'transfer') {
-          rstTransfer += amt;
-        } else if (pm == 'qris') {
-          rstQris += amt;
+      final hasBar = barQty > 0;
+      final hasRst = rstQty > 0;
+      double barAmt = 0;
+      double rstAmt = 0;
+
+      if (hasBar && hasRst) {
+        final lineSum = barLineSub + rstLineSub;
+        if (lineSum > 0) {
+          rstAmt = ((totalAmt * rstLineSub) / lineSum).roundToDouble();
+          barAmt = totalAmt - rstAmt;
+        } else {
+          if (trxArea == 'roastery') {
+            rstAmt = totalAmt;
+          } else {
+            barAmt = totalAmt;
+          }
         }
-      } else {
         barBills++;
-        barItems += qtySum;
-        if (pm == 'cash') {
-          barCash += amt;
-        } else if (pm == 'transfer') {
-          barTransfer += amt;
-        } else if (pm == 'qris') {
-          barQris += amt;
-        }
+        rstBills++;
+      } else if (hasRst || (!hasBar && trxArea == 'roastery')) {
+        rstAmt = totalAmt;
+        rstBills++;
+      } else {
+        barAmt = totalAmt;
+        barBills++;
+      }
+
+      barItems += barQty;
+      rstItems += rstQty;
+
+      if (pm == 'cash') {
+        barCash += barAmt;
+        rstCash += rstAmt;
+      } else if (pm == 'transfer') {
+        barTransfer += barAmt;
+        rstTransfer += rstAmt;
+      } else if (pm == 'qris') {
+        barQris += barAmt;
+        rstQris += rstAmt;
       }
     }
 
@@ -613,7 +650,7 @@ class SupabasePosService {
       omzet: rstCash + rstTransfer + rstQris,
     );
 
-    final totalBills = barBills + rstBills;
+    final totalBills = uniqueBills;
     final totalItems = barItems + rstItems;
     final totalCash = barCash + rstCash;
     final totalTransfer = barTransfer + rstTransfer;

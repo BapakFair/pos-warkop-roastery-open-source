@@ -656,6 +656,7 @@ class _ShiftSettlementDialogState extends State<ShiftSettlementDialog> {
     final pos = context.watch<PosProvider>();
     final shift = widget.shift;
 
+    int uniqueBills = 0;
     int barBills = 0, barItems = 0;
     double barCash = 0, barTransfer = 0, barQris = 0;
     int rstBills = 0, rstItems = 0;
@@ -668,28 +669,69 @@ class _ShiftSettlementDialogState extends State<ShiftSettlementDialog> {
       if (checkedInDt != null && trxDt != null && trxDt.isBefore(checkedInDt)) {
         continue;
       }
-      int qtySum = 0;
+
+      uniqueBills++;
+      int barQty = 0;
+      int rstQty = 0;
+      double barLineSub = 0;
+      double rstLineSub = 0;
+
       for (final ti in trx.items) {
-        qtySum += ti.qty.toInt();
+        final itemArea = ti.itemArea ?? trx.area;
+        if (itemArea == 'roastery') {
+          rstQty += ti.qty.toInt();
+          rstLineSub += ti.subtotal;
+        } else {
+          barQty += ti.qty.toInt();
+          barLineSub += ti.subtotal;
+        }
       }
-      if (trx.area == 'roastery') {
-        rstBills++;
-        rstItems += qtySum;
-        if (trx.paymentMethod == 'cash') rstCash += trx.totalAmount;
-        if (trx.paymentMethod == 'transfer') rstTransfer += trx.totalAmount;
-        if (trx.paymentMethod == 'qris') rstQris += trx.totalAmount;
-      } else {
+
+      final hasBar = barQty > 0;
+      final hasRst = rstQty > 0;
+      double barAmt = 0;
+      double rstAmt = 0;
+
+      if (hasBar && hasRst) {
+        final lineSum = barLineSub + rstLineSub;
+        if (lineSum > 0) {
+          rstAmt = ((trx.totalAmount * rstLineSub) / lineSum).roundToDouble();
+          barAmt = trx.totalAmount - rstAmt;
+        } else {
+          if (trx.area == 'roastery') {
+            rstAmt = trx.totalAmount;
+          } else {
+            barAmt = trx.totalAmount;
+          }
+        }
         barBills++;
-        barItems += qtySum;
-        if (trx.paymentMethod == 'cash') barCash += trx.totalAmount;
-        if (trx.paymentMethod == 'transfer') barTransfer += trx.totalAmount;
-        if (trx.paymentMethod == 'qris') barQris += trx.totalAmount;
+        rstBills++;
+      } else if (hasRst || (!hasBar && trx.area == 'roastery')) {
+        rstAmt = trx.totalAmount;
+        rstBills++;
+      } else {
+        barAmt = trx.totalAmount;
+        barBills++;
+      }
+
+      barItems += barQty;
+      rstItems += rstQty;
+
+      if (trx.paymentMethod == 'cash') {
+        barCash += barAmt;
+        rstCash += rstAmt;
+      } else if (trx.paymentMethod == 'transfer') {
+        barTransfer += barAmt;
+        rstTransfer += rstAmt;
+      } else if (trx.paymentMethod == 'qris') {
+        barQris += barAmt;
+        rstQris += rstAmt;
       }
     }
 
     final barOmzet = barCash + barTransfer + barQris;
     final rstOmzet = rstCash + rstTransfer + rstQris;
-    final liveBills = barBills + rstBills;
+    final liveBills = uniqueBills;
     final liveItems = barItems + rstItems;
     final liveCash = barCash + rstCash;
     final liveTransfer = barTransfer + rstTransfer;

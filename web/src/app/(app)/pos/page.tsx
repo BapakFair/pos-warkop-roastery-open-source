@@ -51,7 +51,7 @@ export default async function PosPage() {
           cashier:profiles(full_name),
           items:transaction_items(
             *,
-            item:items(name, sku)
+            item:items(name, sku, area)
           )
         `
       )
