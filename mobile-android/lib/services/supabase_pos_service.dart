@@ -1,12 +1,70 @@
+import 'dart:convert';
 import 'dart:math';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/config.dart';
 import '../models/pos_models.dart';
 
 class SupabasePosService {
+  static const loggedInFlagPrefKey = 'pos_warkop_logged_in_v1';
+  static const _reconnectCredPrefKey = 'pos_warkop_pos_reconnect_v1';
   final SupabaseClient _client = Supabase.instance.client;
 
   User? get currentUser => _client.auth.currentUser;
+
+  /// Menjaga sesi tablet kasir tetap hidup setelah tablet idle/sleep lama atau
+  /// saat refresh token ter-rotasi oleh login di perangkat lain.
+  Future<bool> ensureValidSession({bool forceRefresh = false}) async {
+    try {
+      final session = _client.auth.currentSession;
+      if (session != null) {
+        final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final expSec = session.expiresAt ?? 0;
+        final needsRefresh =
+            forceRefresh || session.isExpired || (expSec - nowSec) < 300;
+        if (!needsRefresh) {
+          return true;
+        }
+        try {
+          final res = await _client.auth
+              .refreshSession()
+              .timeout(const Duration(seconds: 8));
+          if (res.session != null) return true;
+        } on AuthException {
+          // Refresh token sudah kedaluwarsa / ter-rotasi di perangkat lain -> lanjut silent re-auth
+        } catch (_) {
+          // Error jaringan saat refresh -> JANGAN logout, biarkan pakai sesi/cache lokal
+          return _client.auth.currentUser != null;
+        }
+      }
+
+      return await _silentReauthenticateFromSavedPrefs();
+    } catch (_) {
+      return _client.auth.currentUser != null;
+    }
+  }
+
+  Future<bool> _silentReauthenticateFromSavedPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(loggedInFlagPrefKey) != true) return false;
+      final encoded = prefs.getString(_reconnectCredPrefKey);
+      if (encoded == null || encoded.isEmpty) return false;
+
+      final decodedJson = utf8.decode(base64Decode(encoded));
+      final map = Map<String, dynamic>.from(jsonDecode(decodedJson) as Map);
+      final email = (map['e'] ?? '').toString().trim();
+      final pass = (map['p'] ?? '').toString();
+      if (email.isEmpty || pass.isEmpty) return false;
+
+      final res = await _client.auth
+          .signInWithPassword(email: email, password: pass)
+          .timeout(const Duration(seconds: 10));
+      return res.session != null;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<StaffProfile?> fetchCurrentProfile() async {
     final user = _client.auth.currentUser;
@@ -38,6 +96,15 @@ class SupabasePosService {
       email: email.trim(),
       password: password,
     );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(loggedInFlagPrefKey, true);
+      final credPayload = base64Encode(
+        utf8.encode(jsonEncode({'e': email.trim(), 'p': password})),
+      );
+      await prefs.setString(_reconnectCredPrefKey, credPayload);
+    } catch (_) {}
+
     final profile = await fetchCurrentProfile();
     await logActivity(
       profile: profile,
@@ -50,6 +117,12 @@ class SupabasePosService {
   }
 
   Future<void> signOut(StaffProfile? profile) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(loggedInFlagPrefKey);
+      await prefs.remove(_reconnectCredPrefKey);
+    } catch (_) {}
+
     await logActivity(
       profile: profile,
       area: 'system',
@@ -57,7 +130,9 @@ class SupabasePosService {
       actionLabel: 'Logout Android Tablet APK',
       entityType: 'auth',
     );
-    await _client.auth.signOut();
+    try {
+      await _client.auth.signOut();
+    } catch (_) {}
   }
 
   Future<List<PosItemModel>> fetchItems() async {
@@ -503,37 +578,38 @@ class SupabasePosService {
         return CashierShiftModel.fromJson(Map<String, dynamic>.from(row));
       }
       return null;
-    } catch (_) {
-      // Fallback jika tabel cashier_shifts belum di-run di Supabase SQL Editor
-      try {
-        final logs = await _client
-            .from('user_activity_logs')
-            .select('*')
-            .eq('area', area)
-            .inFilter('action_type', ['SHIFT_CHECKIN', 'SHIFT_SETTLEMENT'])
-            .order('created_at', ascending: false)
-            .limit(10);
+    } on PostgrestException catch (pgErr) {
+      final isMissingTable = pgErr.code == '42P01' ||
+          pgErr.message.toLowerCase().contains('cashier_shifts');
+      if (!isMissingTable) rethrow;
 
-        for (final row in (logs as List)) {
-          final act = (row['action_type'] ?? '').toString();
-          if (act == 'SHIFT_SETTLEMENT') return null;
-          if (act == 'SHIFT_CHECKIN') {
-            final det =
-                Map<String, dynamic>.from((row['details'] as Map?) ?? {});
-            return CashierShiftModel(
-              id: (det['shift_id'] ?? row['entity_id'] ?? row['id']).toString(),
-              area: area,
-              cashierName:
-                  (det['cashier_name'] ?? row['user_name'] ?? 'Kasir').toString(),
-              status: 'open',
-              startingCash: (det['starting_cash'] as num?)?.toDouble() ?? 0,
-              checkinFacePhoto: det['checkin_face_photo']?.toString(),
-              checkedInAt:
-                  (det['checked_in_at'] ?? row['created_at']).toString(),
-            );
-          }
+      final logs = await _client
+          .from('user_activity_logs')
+          .select('*')
+          .eq('area', area)
+          .inFilter('action_type', ['SHIFT_CHECKIN', 'SHIFT_SETTLEMENT'])
+          .order('created_at', ascending: false)
+          .limit(10);
+
+      for (final row in (logs as List)) {
+        final act = (row['action_type'] ?? '').toString();
+        if (act == 'SHIFT_SETTLEMENT') return null;
+        if (act == 'SHIFT_CHECKIN') {
+          final det =
+              Map<String, dynamic>.from((row['details'] as Map?) ?? {});
+          return CashierShiftModel(
+            id: (det['shift_id'] ?? row['entity_id'] ?? row['id']).toString(),
+            area: area,
+            cashierName:
+                (det['cashier_name'] ?? row['user_name'] ?? 'Kasir').toString(),
+            status: 'open',
+            startingCash: (det['starting_cash'] as num?)?.toDouble() ?? 0,
+            checkinFacePhoto: det['checkin_face_photo']?.toString(),
+            checkedInAt:
+                (det['checked_in_at'] ?? row['created_at']).toString(),
+          );
         }
-      } catch (_) {}
+      }
       return null;
     }
   }

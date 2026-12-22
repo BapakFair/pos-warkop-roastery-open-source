@@ -193,6 +193,7 @@ export function PosClient({
     useState<CashierShift[]>(initialOpenShifts);
   const [checkInModalOpen, setCheckInModalOpen] = useState(false);
   const [settlementModalOpen, setSettlementModalOpen] = useState(false);
+  const voluntarySettlementDoneRef = useRef(false);
 
   // Offline-First Queue & Auto/Manual Sync State
   const [isOnline, setIsOnline] = useState<boolean>(true);
@@ -223,7 +224,7 @@ export function PosClient({
     if (isAdmin) return;
     if (isPreviousDayShiftUnsettled) {
       setSettlementModalOpen(true);
-    } else if (!activeBarShift) {
+    } else if (!activeBarShift && !voluntarySettlementDoneRef.current) {
       setCheckInModalOpen(true);
     }
   }, [isAdmin, activeBarShift, isPreviousDayShiftUnsettled]);
@@ -460,11 +461,15 @@ export function PosClient({
   // Open Payment Modal
   const openPaymentModal = useCallback(() => {
     if (currentCart.lines.length === 0) return;
+    if (!isAdmin && !activeBarShift) {
+      setCheckInModalOpen(true);
+      return;
+    }
     setErrorMsg(null);
     setPaymentMethod("cash");
     setAmountPaidStr(String(totalAmount));
     setPaymentModalOpen(true);
-  }, [currentCart.lines.length, totalAmount]);
+  }, [currentCart.lines.length, totalAmount, isAdmin, activeBarShift]);
 
   // Keyboard Shortcuts: F2 (Search), F8 (Pay), Esc (Close Modal), Alt+C (Clear Cart)
   useEffect(() => {
@@ -1057,18 +1062,34 @@ export function PosClient({
       setIsOnline(false);
     };
 
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        setIsOnline(true);
+        if (loadWebOfflineQueue().length > 0) {
+          void syncOfflineQueue(true);
+        }
+      }
+    };
+
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    document.addEventListener("visibilitychange", handleVisibility);
 
     const interval = window.setInterval(() => {
-      if (navigator.onLine && loadWebOfflineQueue().length > 0) {
-        void syncOfflineQueue(true);
+      if (document.visibilityState !== "visible") return;
+      if (navigator.onLine) {
+        if (loadWebOfflineQueue().length > 0) {
+          void syncOfflineQueue(true);
+        } else {
+          setIsOnline(true);
+        }
       }
     }, 20000);
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.clearInterval(interval);
     };
   }, [syncOfflineQueue]);
@@ -3893,9 +3914,14 @@ export function PosClient({
         open={checkInModalOpen}
         area="bar"
         defaultName={profile.full_name === "bar" ? "" : profile.full_name}
-        canDismiss={isAdmin || Boolean(activeBarShift)}
+        canDismiss={
+          isAdmin ||
+          Boolean(activeBarShift) ||
+          voluntarySettlementDoneRef.current
+        }
         onDismiss={() => setCheckInModalOpen(false)}
         onCheckedIn={(shift, msg) => {
+          voluntarySettlementDoneRef.current = false;
           setOpenShifts((prev) => [
             shift,
             ...prev.filter((s) => s.area !== shift.area),
@@ -3913,11 +3939,18 @@ export function PosClient({
         mustSettleBeforeNewShift={!isAdmin && isPreviousDayShiftUnsettled}
         onClose={() => {
           setSettlementModalOpen(false);
-          if (!isAdmin && !activeBarShift) {
+          if (
+            !isAdmin &&
+            !activeBarShift &&
+            !voluntarySettlementDoneRef.current
+          ) {
             setCheckInModalOpen(true);
           }
         }}
         onSettled={(_recap, msg) => {
+          if (!isPreviousDayShiftUnsettled) {
+            voluntarySettlementDoneRef.current = true;
+          }
           setOpenShifts((prev) => prev.filter((s) => s.area !== "bar"));
           setCrudBanner(msg);
           router.refresh();

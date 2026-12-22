@@ -20,13 +20,15 @@ class PosHomeScreen extends StatefulWidget {
   State<PosHomeScreen> createState() => _PosHomeScreenState();
 }
 
-class _PosHomeScreenState extends State<PosHomeScreen> {
+class _PosHomeScreenState extends State<PosHomeScreen>
+    with WidgetsBindingObserver {
   final _searchCtrl = TextEditingController();
   final _customerCtrl = TextEditingController();
   final _discountCtrl = TextEditingController();
 
   String _selectedCategoryId = 'all';
   String _mobilePane = 'catalog'; // 'catalog' | 'cart' on smaller phones
+  bool _isCheckInDialogShowing = false;
 
   // Instant Cashier Visual Feedback (Flash + Semi-Transparent Pill)
   String? _flashedItemId;
@@ -57,6 +59,7 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Future.microtask(() async {
       final pos = context.read<PosProvider>();
       pos.onAutoSyncComplete = (title, subtitle) {
@@ -70,9 +73,16 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
     });
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    context.read<PosProvider>().onAppLifecycleChanged(state);
+  }
+
   Future<void> _enforceCashierShiftFlow() async {
     final pos = context.read<PosProvider>();
     if (pos.profile == null || pos.profile!.isAdmin) return;
+    if (!pos.isOnline && pos.activeBarShift == null) return;
 
     final shift = pos.activeBarShift;
     if (shift != null && shift.isPreviousDay) {
@@ -87,17 +97,23 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
   }
 
   Future<void> _openCheckInDialog({bool canDismiss = true}) async {
-    final shift = await showDialog<CashierShiftModel>(
-      context: context,
-      barrierDismissible: canDismiss,
-      builder: (_) => ShiftCheckInDialog(canDismiss: canDismiss),
-    );
-    if (shift != null && mounted) {
-      _triggerFeedback(
-        type: 'add',
-        title: 'Check-In: ${shift.cashierName}',
-        subtitle: 'Kas Starting ${formatRupiah(shift.startingCash)}',
+    if (_isCheckInDialogShowing) return;
+    _isCheckInDialogShowing = true;
+    try {
+      final shift = await showDialog<CashierShiftModel>(
+        context: context,
+        barrierDismissible: canDismiss,
+        builder: (_) => ShiftCheckInDialog(canDismiss: canDismiss),
       );
+      if (shift != null && mounted) {
+        _triggerFeedback(
+          type: 'add',
+          title: 'Check-In: ${shift.cashierName}',
+          subtitle: 'Kas Starting ${formatRupiah(shift.startingCash)}',
+        );
+      }
+    } finally {
+      _isCheckInDialogShowing = false;
     }
   }
 
@@ -123,14 +139,59 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
         title: 'Settlement Selesai (${recap.totalBills} Bill)',
         subtitle: 'Omzet ${formatRupiah(recap.totalOmzet)}',
       );
-      if (!(pos.profile?.isAdmin ?? false)) {
+      if (mustSettle && !(pos.profile?.isAdmin ?? false)) {
         await _openCheckInDialog(canDismiss: false);
       }
     }
   }
 
+  Future<void> _confirmAndLogout() async {
+    final pos = context.read<PosProvider>();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.cream50,
+        title: const Row(
+          children: [
+            Icon(Icons.logout, color: AppColors.danger),
+            SizedBox(width: 8),
+            Text(
+              'Keluar dari Akun Kasir?',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Anda harus memasukkan email & kata sandi lagi untuk masuk kembali. Untuk pergantian shift kasir harian cukup gunakan menu Settlement Closing tanpa perlu Logout.',
+          style: TextStyle(fontSize: 13, color: AppColors.espresso700),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.danger,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Ya, Logout'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await pos.logout();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _flashTimer?.cancel();
     _noticeTimer?.cancel();
     _searchCtrl.dispose();
@@ -519,6 +580,11 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
   Future<void> _openPayment() async {
     final pos = context.read<PosProvider>();
     if (pos.currentCart.isEmpty) return;
+
+    if (!(pos.profile?.isAdmin ?? false) && pos.activeBarShift == null) {
+      await _openCheckInDialog(canDismiss: true);
+      if (!mounted || pos.activeBarShift == null) return;
+    }
 
     final trx = await showDialog<TransactionModel>(
       context: context,
@@ -1750,13 +1816,7 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
           ),
           IconButton(
             tooltip: 'Keluar',
-            onPressed: () async {
-              await pos.logout();
-              if (!mounted) return;
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-              );
-            },
+            onPressed: _confirmAndLogout,
             icon: const Icon(Icons.logout, color: Colors.redAccent),
           ),
           const SizedBox(width: 6),

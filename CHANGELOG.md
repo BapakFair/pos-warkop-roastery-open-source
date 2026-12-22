@@ -1,5 +1,16 @@
 # Changelog — POS Warkop & Roastery (Open Source)
 
+## [1.2.3] - 2026-12-22
+### Fixed — Stabilitas Sesi Kasir (Anti Auto-Logout), Anti Verifikasi Wajah Ulang, & Eliminasi False-Alarm Offline Saat Idle
+- **Anti Auto-Logout & Auto-Session Recovery (`mobile-android/`):**
+  - Menangani kedaluwarsa JWT Supabase (1 jam) saat layar tablet *idle/sleep* (*Android Doze Mode*) maupun rotasi *refresh token* multi-perangkat dengan `ensureValidSession()` + *silent re-authentication* otomatis di latar belakang, serta menjaga cache katalog/profil/shift tidak tertimpa kosong.
+  - Menambahkan dialog konfirmasi pada tombol **Logout** agar tidak pernah tersentuh tidak sengaja di sebelah tombol Refresh.
+- **Anti Verifikasi Wajah Berulang (`mobile-android/` & `web/`):**
+  - Memperbaiki `fetchActiveOpenShift` agar tidak mengembalikan `null` saat terjadi error jaringan/JWT (sehingga shift kasir yang sedang `open` tetap terjaga dan tidak memicu popup verifikasi wajah ulang).
+  - Tidak lagi memaksa popup Check-In Wajah baru (`canDismiss: false`) tepat setelah kasir melakukan **Settlement Closing** tutup kedai malam hari.
+- **Eliminasi Notifikasi "Mode Offline" Palsu Saat Tablet/Tab Idle:**
+  - Menambahkan *lifecycle-aware monitor* (`WidgetsBindingObserver` di Android & `visibilitychange` di Web) yang menghentikan ping DNS saat layar mati/background, memberi jeda pemulihan WiFi 2,5 detik saat layar menyala, menggunakan pengecekan berlapis (timeout 5 detik + fallback DNS), dan hanya memunculkan status `OFFLINE` jika gagal **2 kali berturut-turut** saat layar aktif.
+
 ## [1.2.2] - 2026-12-22
 ### Added — Mode Transaksi Offline-First, Cache Lokal, Auto-Sync, & Sinkron Manual (Web & Android)
 - **Android POS (`mobile-android/`):**

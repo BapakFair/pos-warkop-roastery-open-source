@@ -24,6 +24,8 @@ class PosProvider extends ChangeNotifier {
   List<PendingOfflineTransaction> pendingOfflineTransactions = [];
   List<TransactionModel> _serverTodayTransactions = [];
   Timer? _connectivityTimer;
+  bool _isAppInForeground = true;
+  int _consecutivePingFailures = 0;
   void Function(String title, String subtitle)? onAutoSyncComplete;
 
   // Active Area ('bar' | 'roastery') & Active Main Tab ('pos' | 'history' | 'roasting')
@@ -141,6 +143,7 @@ class PosProvider extends ChangeNotifier {
   }
 
   Future<void> _saveCacheSnapshot() async {
+    if (profile == null || allItems.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final payload = {
@@ -220,37 +223,101 @@ class PosProvider extends ChangeNotifier {
         s.contains('software caused connection abort');
   }
 
-  Future<bool> checkInternetNow() async {
+  bool _isAuthExpiredError(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('jwt expired') ||
+        s.contains('pgrst301') ||
+        s.contains('invalid jwt') ||
+        s.contains('refresh_token_not_found') ||
+        s.contains('invalid refresh token');
+  }
+
+  Future<bool> _probeReachability() async {
+    final parsedHost = Uri.tryParse(SupabaseConfig.url)?.host ?? '';
+    final lookupHost = (parsedHost.isNotEmpty &&
+            !parsedHost.contains('YOUR_PROJECT_ID'))
+        ? parsedHost
+        : 'supabase.co';
     try {
-      final parsedHost = Uri.tryParse(SupabaseConfig.url)?.host ?? '';
-      final lookupHost = (parsedHost.isNotEmpty &&
-              !parsedHost.contains('YOUR_PROJECT_ID'))
-          ? parsedHost
-          : 'supabase.co';
-      final result = await InternetAddress.lookup(lookupHost)
-          .timeout(const Duration(seconds: 3));
-      final online = result.isNotEmpty && result.first.rawAddress.isNotEmpty;
-      if (online != isOnline) {
-        isOnline = online;
+      final primary = await InternetAddress.lookup(lookupHost)
+          .timeout(const Duration(seconds: 5));
+      if (primary.isNotEmpty && primary.first.rawAddress.isNotEmpty) {
+        return true;
+      }
+    } catch (_) {}
+
+    try {
+      final secondary = await InternetAddress.lookup('google.com')
+          .timeout(const Duration(seconds: 4));
+      if (secondary.isNotEmpty && secondary.first.rawAddress.isNotEmpty) {
+        return true;
+      }
+    } catch (_) {}
+
+    return false;
+  }
+
+  Future<bool> checkInternetNow({bool isBackgroundPoll = false}) async {
+    final reachable = await _probeReachability();
+    if (reachable) {
+      _consecutivePingFailures = 0;
+      if (!isOnline) {
+        isOnline = true;
         notifyListeners();
       }
-      return online;
-    } catch (_) {
+      return true;
+    }
+
+    _consecutivePingFailures++;
+    if (!isBackgroundPoll || _consecutivePingFailures >= 2) {
       if (isOnline) {
         isOnline = false;
         notifyListeners();
       }
-      return false;
+    }
+    return false;
+  }
+
+  void onAppLifecycleChanged(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _isAppInForeground = true;
+      _consecutivePingFailures = 0;
+      Future.delayed(const Duration(milliseconds: 2500), () async {
+        if (!_isAppInForeground) return;
+        final onlineNow = await checkInternetNow(isBackgroundPoll: true);
+        if (onlineNow) {
+          await _service.ensureValidSession();
+          if (pendingOfflineTransactions.isNotEmpty && !isSyncingOffline) {
+            final res = await syncOfflineTransactions(silent: true);
+            if (res.syncedCount > 0 && onAutoSyncComplete != null) {
+              onAutoSyncComplete!(
+                'Auto-Sync Berhasil (${res.syncedCount} Transaksi)',
+                res.remainingCount == 0
+                    ? 'Semua transaksi offline telah masuk ke server.'
+                    : 'Sisa ${res.remainingCount} transaksi belum tersinkron.',
+              );
+            }
+          } else if (profile == null || allItems.isEmpty) {
+            await loadAllData();
+          }
+        }
+      });
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppInForeground = false;
     }
   }
 
   void startConnectivityMonitor() {
     _connectivityTimer?.cancel();
     _connectivityTimer = Timer.periodic(
-      const Duration(seconds: 15),
+      const Duration(seconds: 20),
       (_) async {
+        if (!_isAppInForeground) return;
+
         final wasOffline = !isOnline;
-        final onlineNow = await checkInternetNow();
+        final onlineNow = await checkInternetNow(isBackgroundPoll: true);
         if (onlineNow &&
             pendingOfflineTransactions.isNotEmpty &&
             !isSyncingOffline) {
@@ -298,8 +365,15 @@ class PosProvider extends ChangeNotifier {
     notifyListeners();
     await _loadOpenBillsFromPrefs();
     await _loadOfflineQueueFromPrefs();
-    try {
-      profile = await _service
+    await _loadCacheSnapshot();
+
+    Future<void> fetchFromSupabase() async {
+      final sessionReady = await _service.ensureValidSession();
+      if (!sessionReady && _service.currentUser == null) {
+        throw const SocketException('Sesi belum terhubung ke server');
+      }
+
+      final fetchedProfile = await _service
           .fetchCurrentProfile()
           .timeout(const Duration(seconds: 12));
       final results = await Future.wait([
@@ -308,27 +382,60 @@ class PosProvider extends ChangeNotifier {
         _service.fetchTodayTransactions(),
         _service.fetchRoastingBatches(),
       ]).timeout(const Duration(seconds: 15));
-      allItems = results[0] as List<PosItemModel>;
-      allCategories = results[1] as List<CategoryModel>;
-      _serverTodayTransactions = results[2] as List<TransactionModel>;
-      roastingBatches = results[3] as List<RoastingBatchModel>;
-      activeBarShift = await _service
+      final fetchedItems = results[0] as List<PosItemModel>;
+      final fetchedCategories = results[1] as List<CategoryModel>;
+      final fetchedTrxs = results[2] as List<TransactionModel>;
+      final fetchedBatches = results[3] as List<RoastingBatchModel>;
+      final fetchedShift = await _service
           .fetchActiveOpenShift('bar')
           .timeout(const Duration(seconds: 10));
+
+      if (fetchedProfile != null) {
+        profile = fetchedProfile;
+      }
+      if (fetchedItems.isNotEmpty || allItems.isEmpty) {
+        allItems = fetchedItems;
+      }
+      if (fetchedCategories.isNotEmpty || allCategories.isEmpty) {
+        allCategories = fetchedCategories;
+      }
+      _serverTodayTransactions = fetchedTrxs;
+      roastingBatches = fetchedBatches;
+      if (fetchedProfile != null) {
+        activeBarShift = fetchedShift;
+      }
+    }
+
+    try {
+      try {
+        await fetchFromSupabase();
+      } catch (firstErr) {
+        if (_isAuthExpiredError(firstErr)) {
+          await _service.ensureValidSession(forceRefresh: true);
+          await fetchFromSupabase();
+        } else {
+          rethrow;
+        }
+      }
+      _consecutivePingFailures = 0;
       isOnline = true;
       _rebuildTodayTransactions();
       await _saveCacheSnapshot();
     } catch (e) {
       if (_isNetworkError(e)) {
+        _consecutivePingFailures = 2;
         isOnline = false;
-        final hasCache = await _loadCacheSnapshot();
+        final hasCache = allItems.isNotEmpty || await _loadCacheSnapshot();
         _rebuildTodayTransactions();
         if (!hasCache) {
           errorMessage =
               'Internet terputus dan belum ada cache katalog lokal. Hubungkan internet sekali untuk memuat menu.';
         }
       } else {
-        errorMessage = e.toString();
+        _rebuildTodayTransactions();
+        if (allItems.isEmpty) {
+          errorMessage = e.toString();
+        }
       }
     } finally {
       isLoading = false;
@@ -667,17 +774,38 @@ class PosProvider extends ChangeNotifier {
 
     if (isOnline) {
       try {
-        final trx = await _service.processCheckout(
-          profile: prof,
-          area: snapArea,
-          customerName: snapCustomer,
-          orderType: snapOrderType,
-          discount: snapDiscount,
-          paymentMethod: paymentMethod,
-          amountPaid: amountPaid,
-          notes: snapNotes,
-          lines: snapshotLines,
-        );
+        await _service.ensureValidSession();
+        TransactionModel trx;
+        try {
+          trx = await _service.processCheckout(
+            profile: prof,
+            area: snapArea,
+            customerName: snapCustomer,
+            orderType: snapOrderType,
+            discount: snapDiscount,
+            paymentMethod: paymentMethod,
+            amountPaid: amountPaid,
+            notes: snapNotes,
+            lines: snapshotLines,
+          );
+        } catch (firstCheckoutErr) {
+          if (_isAuthExpiredError(firstCheckoutErr)) {
+            await _service.ensureValidSession(forceRefresh: true);
+            trx = await _service.processCheckout(
+              profile: prof,
+              area: snapArea,
+              customerName: snapCustomer,
+              orderType: snapOrderType,
+              discount: snapDiscount,
+              paymentMethod: paymentMethod,
+              amountPaid: amountPaid,
+              notes: snapNotes,
+              lines: snapshotLines,
+            );
+          } else {
+            rethrow;
+          }
+        }
         clearCurrentCart();
         await loadAllData();
         return trx.copyWithUnprintedBarItems(unprintedBarItems);
@@ -801,6 +929,8 @@ class PosProvider extends ChangeNotifier {
       );
     }
 
+    await _service.ensureValidSession();
+
     int synced = 0;
     final queueCopy = List<PendingOfflineTransaction>.from(
         pendingOfflineTransactions.reversed);
@@ -853,6 +983,7 @@ class PosProvider extends ChangeNotifier {
   }
 
   Future<String> submitVoid(TransactionModel trx, String reason) async {
+    await _service.ensureValidSession();
     final prof = profile ?? await _service.fetchCurrentProfile();
     if (prof == null) throw Exception('Sesi login tidak ditemukan.');
     final msg = await _service.voidTransaction(
@@ -878,6 +1009,7 @@ class PosProvider extends ChangeNotifier {
     required bool recordToPosIncome,
     required String notes,
   }) async {
+    await _service.ensureValidSession();
     final prof = profile ?? await _service.fetchCurrentProfile();
     if (prof == null) throw Exception('Sesi login tidak ditemukan.');
     final msg = await _service.recordJasaRoasting(
@@ -900,7 +1032,12 @@ class PosProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _connectivityTimer?.cancel();
     await _service.signOut(profile);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_cachePrefKey);
+    } catch (_) {}
     profile = null;
     activeBarShift = null;
     notifyListeners();
@@ -911,6 +1048,7 @@ class PosProvider extends ChangeNotifier {
     required double startingCash,
     required String facePhotoBase64,
   }) async {
+    await _service.ensureValidSession();
     final prof = profile ?? await _service.fetchCurrentProfile();
     if (prof == null) throw Exception('Sesi login tidak ditemukan.');
     final shift = await _service.checkInShift(
@@ -921,6 +1059,7 @@ class PosProvider extends ChangeNotifier {
       facePhotoBase64: facePhotoBase64,
     );
     activeBarShift = shift;
+    await _saveCacheSnapshot();
     notifyListeners();
     return shift;
   }
@@ -929,6 +1068,7 @@ class PosProvider extends ChangeNotifier {
     required double actualDrawerCash,
     required String closingNotes,
   }) async {
+    await _service.ensureValidSession();
     final prof = profile ?? await _service.fetchCurrentProfile();
     if (prof == null) throw Exception('Sesi login tidak ditemukan.');
     if (activeBarShift == null) throw Exception('Tidak ada shift aktif.');
@@ -939,6 +1079,7 @@ class PosProvider extends ChangeNotifier {
       closingNotes: closingNotes,
     );
     activeBarShift = null;
+    await _saveCacheSnapshot();
     await loadAllData();
     return recap;
   }
