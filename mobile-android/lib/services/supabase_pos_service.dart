@@ -163,7 +163,7 @@ class SupabasePosService {
       'p_amount_paid': amountPaid,
       'p_notes': notes.trim().isEmpty ? null : notes.trim(),
       'p_items': rpcItems,
-    });
+    }).timeout(const Duration(seconds: 12));
 
     final map = Map<String, dynamic>.from(result as Map);
     final invoiceNo = (map['invoice_number'] ?? '').toString();
@@ -218,6 +218,60 @@ class SupabasePosService {
           )
           .toList(),
     );
+  }
+
+  Future<String> syncPendingOfflineTransaction({
+    required PendingOfflineTransaction pending,
+    StaffProfile? profile,
+  }) async {
+    final origTime = formatDateTime(pending.createdAt);
+    final syncTag =
+        '[OFFLINE-SYNC | Ref: ${pending.localInvoiceNumber} | Waktu Asli: $origTime]';
+    final mergedNotes = pending.notes.trim().isEmpty
+        ? syncTag
+        : '${pending.notes.trim()} • $syncTag';
+
+    final result = await _client.rpc('process_pos_transaction', params: {
+      'p_area': pending.area,
+      'p_cashier_id': pending.cashierId.isNotEmpty
+          ? pending.cashierId
+          : (profile?.id ?? _client.auth.currentUser?.id),
+      'p_customer_name': pending.customerName.trim().isEmpty
+          ? 'Pelanggan Umum'
+          : pending.customerName.trim(),
+      'p_order_type': pending.orderType,
+      'p_discount': pending.discount,
+      'p_payment_method': pending.paymentMethod,
+      'p_amount_paid': pending.amountPaid,
+      'p_notes': mergedNotes,
+      'p_items': pending.rpcItems,
+    }).timeout(const Duration(seconds: 15));
+
+    final map = Map<String, dynamic>.from(result as Map);
+    final invoiceNo = (map['invoice_number'] ?? '').toString();
+    final totalAmt =
+        (map['total_amount'] as num?)?.toDouble() ?? pending.totalAmount;
+
+    await logActivity(
+      profile: profile,
+      area: pending.area,
+      actionType: 'POS_CHECKOUT',
+      actionLabel:
+          'Sinkron Offline POS ${pending.area.toUpperCase()} #$invoiceNo (${formatRupiah(totalAmt)}) [Ref: ${pending.localInvoiceNumber}]',
+      entityType: 'transaction',
+      entityId: invoiceNo,
+      details: {
+        'invoice_number': invoiceNo,
+        'local_invoice_number': pending.localInvoiceNumber,
+        'original_created_at': pending.createdAt,
+        'total_amount': totalAmt,
+        'payment_method': pending.paymentMethod,
+        'items_count': pending.rpcItems.length,
+        'offline_synced': true,
+      },
+    );
+
+    return invoiceNo;
   }
 
   Future<String> voidTransaction({

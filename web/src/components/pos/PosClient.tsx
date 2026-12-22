@@ -82,7 +82,21 @@ import {
   UserCheck,
   Calculator,
   ClipboardList,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  CloudUpload,
 } from "lucide-react";
+import {
+  buildLocalOfflineInvoice,
+  isLikelyNetworkError,
+  loadWebOfflineQueue,
+  offlineToReceiptData,
+  offlineToVirtualTransaction,
+  saveWebOfflineQueue,
+  type OfflineCheckoutItemPayload,
+  type PendingOfflineWebTransaction,
+} from "@/lib/offline-pos";
 
 interface PosClientProps {
   profile: Profile;
@@ -179,6 +193,15 @@ export function PosClient({
     useState<CashierShift[]>(initialOpenShifts);
   const [checkInModalOpen, setCheckInModalOpen] = useState(false);
   const [settlementModalOpen, setSettlementModalOpen] = useState(false);
+
+  // Offline-First Queue & Auto/Manual Sync State
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [offlineQueue, setOfflineQueue] = useState<
+    PendingOfflineWebTransaction[]
+  >([]);
+  const [isSyncingOffline, setIsSyncingOffline] = useState(false);
+  const [offlineQueueModalOpen, setOfflineQueueModalOpen] = useState(false);
+  const syncingRef = useRef(false);
 
   const activeBarShift = useMemo(
     () => openShifts.find((s) => s.area === "bar" && s.status === "open") || null,
@@ -692,15 +715,8 @@ export function PosClient({
     setIsProcessing(true);
     setErrorMsg(null);
 
-    const res = await processPosCheckoutAction({
-      area: checkoutArea,
-      customer_name: currentCart.customerName,
-      order_type: currentCart.orderType,
-      discount: Number(currentCart.discount) || 0,
-      payment_method: paymentMethod,
-      amount_paid: paid,
-      notes: currentCart.notes,
-      items: currentCart.lines.map((l) => {
+    const checkoutItemsPayload: OfflineCheckoutItemPayload[] =
+      currentCart.lines.map((l) => {
         const addonLabel =
           l.addons && l.addons.length > 0
             ? `Add-On: ${l.addons
@@ -713,6 +729,7 @@ export function PosClient({
         return {
           item_id: l.item.id,
           item_name: l.item.name,
+          item_area: l.item.area,
           unit_name: l.unit_name,
           qty: l.qty,
           conversion_factor: l.conversion_factor,
@@ -721,15 +738,7 @@ export function PosClient({
           packaging_item_id: l.packaging_item_id,
           packaging_name: l.packaging_name,
         };
-      }),
-    });
-
-    setIsProcessing(false);
-
-    if (!res.success) {
-      setErrorMsg(res.message);
-      return;
-    }
+      });
 
     // Hitung item yang belum pernah dicetak ke Bar (Auto-Delta) sebelum clearCart
     const hasAnyPreviouslyPrinted = currentCart.lines.some(
@@ -766,14 +775,87 @@ export function PosClient({
             .filter((x): x is ReceiptData["items"][number] => x !== null)
         : undefined;
 
-    // Clear cart, close payment modal, and open Thermal Receipt modal
-    clearCart(activeArea);
-    setPaymentModalOpen(false);
-    setLastCheckoutUnprintedItems(unprintedForBar);
-    if (res.receipt) {
-      setActiveReceipt(res.receipt);
+    const enqueueOffline = () => {
+      const now = new Date();
+      const pending: PendingOfflineWebTransaction = {
+        local_id: `offline_${now.getTime()}`,
+        local_invoice_number: buildLocalOfflineInvoice(checkoutArea, now),
+        area: checkoutArea,
+        cashier_name: activeBarShift?.cashier_name || profile.full_name,
+        customer_name: currentCart.customerName.trim() || "Pelanggan Umum",
+        order_type: currentCart.orderType,
+        subtotal,
+        discount: Number(currentCart.discount) || 0,
+        total_amount: totalAmount,
+        payment_method: paymentMethod,
+        amount_paid: paid,
+        change_amount: Math.max(0, paid - totalAmount),
+        notes: currentCart.notes,
+        created_at: now.toISOString(),
+        items: checkoutItemsPayload,
+      };
+      setOfflineQueue((prev) => {
+        const next = [pending, ...prev];
+        saveWebOfflineQueue(next);
+        return next;
+      });
+      setIsOnline(false);
+      clearCart(activeArea);
+      setPaymentModalOpen(false);
+      setLastCheckoutUnprintedItems(unprintedForBar);
+      setActiveReceipt(offlineToReceiptData(pending));
+      triggerCashierFeedback({
+        type: "add",
+        title: `Disimpan Offline: ${pending.local_invoice_number}`,
+        subtitle: "Struk tetap bisa dicetak & otomatis sinkron saat online",
+      });
+    };
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsProcessing(false);
+      enqueueOffline();
+      return;
     }
-    router.refresh();
+
+    try {
+      const res = await processPosCheckoutAction({
+        area: checkoutArea,
+        customer_name: currentCart.customerName,
+        order_type: currentCart.orderType,
+        discount: Number(currentCart.discount) || 0,
+        payment_method: paymentMethod,
+        amount_paid: paid,
+        notes: currentCart.notes,
+        items: checkoutItemsPayload,
+      });
+
+      setIsProcessing(false);
+
+      if (!res.success) {
+        setErrorMsg(res.message);
+        return;
+      }
+
+      // Clear cart, close payment modal, and open Thermal Receipt modal
+      clearCart(activeArea);
+      setPaymentModalOpen(false);
+      setLastCheckoutUnprintedItems(unprintedForBar);
+      if (res.receipt) {
+        setActiveReceipt(res.receipt);
+      }
+      router.refresh();
+    } catch (err) {
+      setIsProcessing(false);
+      if (isLikelyNetworkError(err)) {
+        enqueueOffline();
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat memproses transaksi."
+        );
+      }
+    }
   };
 
   // Convert past transaction to ReceiptData for reprint
@@ -852,9 +934,153 @@ export function PosClient({
     router.refresh();
   };
 
+  // Sinkronisasi Antrean Transaksi Offline (Otomatis saat Online / Manual)
+  const syncOfflineQueue = useCallback(
+    async (silent = false) => {
+      if (syncingRef.current) return;
+      const currentQueue = loadWebOfflineQueue();
+      if (currentQueue.length === 0) {
+        setOfflineQueue([]);
+        if (!silent) {
+          setCrudBanner("Tidak ada transaksi offline yang perlu disinkronkan.");
+        }
+        return;
+      }
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setIsOnline(false);
+        if (!silent) {
+          setCrudBanner(
+            "Internet masih offline. Transaksi tetap aman tersimpan di browser."
+          );
+        }
+        return;
+      }
+
+      syncingRef.current = true;
+      setIsSyncingOffline(true);
+      let remaining = [...currentQueue];
+      let syncedCount = 0;
+
+      const fifoList = [...currentQueue].reverse();
+      for (const pending of fifoList) {
+        const syncTag = `[OFFLINE-SYNC | Ref: ${pending.local_invoice_number} | Waktu Asli: ${formatDateTime(pending.created_at)}]`;
+        const mergedNotes = pending.notes.trim()
+          ? `${pending.notes.trim()} • ${syncTag}`
+          : syncTag;
+
+        try {
+          const res = await processPosCheckoutAction({
+            area: pending.area,
+            customer_name: pending.customer_name,
+            order_type: pending.order_type,
+            discount: pending.discount,
+            payment_method: pending.payment_method,
+            amount_paid: pending.amount_paid,
+            notes: mergedNotes,
+            items: pending.items,
+          });
+
+          if (res.success) {
+            syncedCount += 1;
+            remaining = remaining.filter(
+              (q) => q.local_id !== pending.local_id
+            );
+            saveWebOfflineQueue(remaining);
+            setOfflineQueue(remaining);
+          } else {
+            remaining = remaining.map((q) =>
+              q.local_id === pending.local_id
+                ? { ...q, last_sync_error: res.message }
+                : q
+            );
+            saveWebOfflineQueue(remaining);
+            setOfflineQueue(remaining);
+          }
+        } catch (err) {
+          const errMsg =
+            err instanceof Error ? err.message : "Gagal terhubung ke server.";
+          remaining = remaining.map((q) =>
+            q.local_id === pending.local_id
+              ? { ...q, last_sync_error: errMsg }
+              : q
+          );
+          saveWebOfflineQueue(remaining);
+          setOfflineQueue(remaining);
+          if (isLikelyNetworkError(err)) {
+            setIsOnline(false);
+            break;
+          }
+        }
+      }
+
+      syncingRef.current = false;
+      setIsSyncingOffline(false);
+
+      if (syncedCount > 0) {
+        setIsOnline(true);
+        const msg =
+          remaining.length === 0
+            ? `✓ ${syncedCount} transaksi offline berhasil disinkronkan ke server!`
+            : `✓ ${syncedCount} tersinkron, sisa ${remaining.length} transaksi masih menunggu.`;
+        setCrudBanner(msg);
+        triggerCashierFeedback({
+          type: "add",
+          title: `Sinkronisasi Offline (${syncedCount})`,
+          subtitle: msg,
+        });
+        router.refresh();
+      } else if (!silent) {
+        setCrudBanner(
+          `Sinkronisasi belum berhasil (${remaining.length} transaksi masih dalam antrean).`
+        );
+      }
+    },
+    [router, triggerCashierFeedback]
+  );
+
+  useEffect(() => {
+    const initialQueue = loadWebOfflineQueue();
+    setOfflineQueue(initialQueue);
+    const onlineNow =
+      typeof navigator !== "undefined" ? navigator.onLine : true;
+    setIsOnline(onlineNow);
+
+    if (onlineNow && initialQueue.length > 0) {
+      void syncOfflineQueue(true);
+    }
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      void syncOfflineQueue(true);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    const interval = window.setInterval(() => {
+      if (navigator.onLine && loadWebOfflineQueue().length > 0) {
+        void syncOfflineQueue(true);
+      }
+    }, 20000);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      window.clearInterval(interval);
+    };
+  }, [syncOfflineQueue]);
+
+  const mergedTodayTransactions = useMemo(() => {
+    const virtualOffline = offlineQueue.map(offlineToVirtualTransaction);
+    return [...virtualOffline, ...todayTransactions];
+  }, [offlineQueue, todayTransactions]);
+
   const areaTodayTransactions = useMemo(
-    () => todayTransactions.filter((t) => t.area === activeArea),
-    [todayTransactions, activeArea]
+    () => mergedTodayTransactions.filter((t) => t.area === activeArea),
+    [mergedTodayTransactions, activeArea]
   );
 
   const paidAmountNum =
@@ -863,6 +1089,58 @@ export function PosClient({
 
   return (
     <div className="space-y-4">
+      {/* Banner Status Offline & Antrean Sinkronisasi Manual/Otomatis */}
+      {(!isOnline || offlineQueue.length > 0) && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-extrabold text-white shadow-sm ${
+            !isOnline
+              ? "border-red-900 bg-red-700"
+              : "border-amber-700 bg-amber-600"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {!isOnline ? (
+              <WifiOff className="h-4 w-4 shrink-0" />
+            ) : (
+              <CloudUpload className="h-4 w-4 shrink-0" />
+            )}
+            <span>
+              {!isOnline
+                ? `MODE OFFLINE AKTIF — Transaksi tetap bisa diproses & cetak struk.${
+                    offlineQueue.length > 0
+                      ? ` (${offlineQueue.length} transaksi menunggu sinkron)`
+                      : ""
+                  }`
+                : `${offlineQueue.length} transaksi offline siap disinkronkan ke server.`}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOfflineQueueModalOpen(true)}
+              className="rounded-lg bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white underline-offset-2 hover:bg-white/25"
+            >
+              Lihat Antrean ({offlineQueue.length})
+            </button>
+            {offlineQueue.length > 0 && (
+              <button
+                type="button"
+                disabled={isSyncingOffline}
+                onClick={() => void syncOfflineQueue(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#1a100c] shadow-xs transition hover:bg-[#fdfbf7] disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isSyncingOffline ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {isSyncingOffline ? "Menyinkronkan..." : "Sinkron Manual"}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top Bar: POS BAR vs POS ROASTERY Switcher + Shortcut Legend + Riwayat Hari Ini */}
       <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#e2d1b5] bg-white p-3.5 shadow-xs sm:p-4 lg:flex-row lg:items-center">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
@@ -982,6 +1260,33 @@ export function PosClient({
                 <span>Check-In Kasir</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setOfflineQueueModalOpen(true)}
+              title="Status Koneksi & Antrean Sinkronisasi Offline"
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-extrabold whitespace-nowrap transition ${
+                !isOnline
+                  ? "bg-red-600 text-white"
+                  : offlineQueue.length > 0
+                    ? "bg-amber-500 text-[#1a100c]"
+                    : "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100"
+              }`}
+            >
+              {isSyncingOffline ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : !isOnline ? (
+                <WifiOff className="h-3.5 w-3.5" />
+              ) : (
+                <Wifi className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {!isOnline
+                  ? `Offline${offlineQueue.length > 0 ? ` (${offlineQueue.length})` : ""}`
+                  : offlineQueue.length > 0
+                    ? `Sync (${offlineQueue.length})`
+                    : "Online"}
+              </span>
+            </button>
             {canAccessRoastery && (
               <button
                 type="button"
@@ -3604,7 +3909,7 @@ export function PosClient({
       <ShiftSettlementModal
         open={settlementModalOpen}
         shift={activeBarShift}
-        todayTransactions={todayTransactions}
+        todayTransactions={mergedTodayTransactions}
         mustSettleBeforeNewShift={!isAdmin && isPreviousDayShiftUnsettled}
         onClose={() => {
           setSettlementModalOpen(false);
@@ -3618,6 +3923,110 @@ export function PosClient({
           router.refresh();
         }}
       />
+
+      {/* MODAL ANTREAN TRANSAKSI OFFLINE & SINKRONISASI MANUAL */}
+      {offlineQueueModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl bg-[#fdfbf7] p-5 shadow-2xl">
+            <div className="mb-3 flex items-start justify-between border-b border-[#e2d1b5] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl text-white ${
+                    isOnline ? "bg-emerald-600" : "bg-red-600"
+                  }`}
+                >
+                  {isOnline ? (
+                    <CloudUpload className="h-5 w-5" />
+                  ) : (
+                    <WifiOff className="h-5 w-5" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#1a100c]">
+                    Antrean Transaksi Offline ({offlineQueue.length})
+                  </h3>
+                  <p className="text-[11px] font-bold text-[#6f4530]">
+                    {isOnline
+                      ? "Status: ONLINE — Auto-sync aktif & siap sinkron manual"
+                      : "Status: OFFLINE — Transaksi tersimpan aman di browser ini"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfflineQueueModalOpen(false)}
+                className="rounded-lg p-1 text-[#6f4530] hover:bg-[#efe5d4]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2 overflow-y-auto py-1">
+              {offlineQueue.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-xs font-bold text-emerald-800">
+                  Semua transaksi sudah tersinkronisasi ke server Supabase.
+                </div>
+              ) : (
+                offlineQueue.map((item) => (
+                  <div
+                    key={item.local_id}
+                    className="rounded-xl border border-[#e2d1b5] bg-white p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-extrabold text-[#1a100c]">
+                        {item.local_invoice_number}
+                      </span>
+                      <span className="font-extrabold text-amber-700">
+                        {formatRupiah(item.total_amount)}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#6f4530]">
+                      {item.customer_name} &bull;{" "}
+                      {item.payment_method.toUpperCase()} &bull;{" "}
+                      {formatDateTime(item.created_at)}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#3a2318]">
+                      {item.items
+                        .map((i) => `${i.qty}x ${i.item_name}`)
+                        .join(", ")}
+                    </div>
+                    {item.last_sync_error && (
+                      <div className="mt-1.5 rounded-lg bg-red-50 px-2 py-1 text-[10px] font-bold text-red-700">
+                        Error terakhir: {item.last_sync_error}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="mt-4 flex items-center justify-end gap-2 border-t border-[#e2d1b5] pt-3">
+              <button
+                type="button"
+                onClick={() => setOfflineQueueModalOpen(false)}
+                className="rounded-xl border border-[#e2d1b5] bg-white px-4 py-2 text-xs font-bold text-[#3a2318] hover:bg-[#f8f3ea]"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingOffline || offlineQueue.length === 0}
+                onClick={() => void syncOfflineQueue(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isSyncingOffline ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {isSyncingOffline
+                    ? "Menyinkronkan..."
+                    : `Sinkronkan Manual (${offlineQueue.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ==================================================================== */}
       {/* MODAL 4: CRUD KATALOG ITEM & TAMBAH STOK LANGSUNG DI POS (HANYA ADMIN) */}

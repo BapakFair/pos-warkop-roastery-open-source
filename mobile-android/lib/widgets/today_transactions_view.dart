@@ -126,6 +126,26 @@ class TodayTransactionsView extends StatelessWidget {
                                               ),
                                             ),
                                           ),
+                                          if (trx.isOfflinePending)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.orange.shade800,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: const Text(
+                                                'OFFLINE • BELUM SINKRON',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
                                           if (voidMeta.isVoided)
                                             Container(
                                               padding:
@@ -206,7 +226,8 @@ class TodayTransactionsView extends StatelessWidget {
                                     Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        if (!voidMeta.isVoided)
+                                        if (!voidMeta.isVoided &&
+                                            !trx.isOfflinePending)
                                           TextButton(
                                             onPressed: () => _openDetailDialog(
                                               ctx,

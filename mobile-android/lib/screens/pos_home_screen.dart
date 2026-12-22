@@ -59,7 +59,12 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
     super.initState();
     Future.microtask(() async {
       final pos = context.read<PosProvider>();
+      pos.onAutoSyncComplete = (title, subtitle) {
+        if (!mounted) return;
+        _triggerFeedback(type: 'add', title: title, subtitle: subtitle);
+      };
       await pos.loadAllData();
+      pos.startConnectivityMonitor();
       if (!mounted) return;
       await _enforceCashierShiftFlow();
     });
@@ -1377,6 +1382,218 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
     );
   }
 
+  Future<void> _handleManualSync() async {
+    final pos = context.read<PosProvider>();
+    final res = await pos.syncOfflineTransactions();
+    if (!mounted) return;
+    _triggerFeedback(
+      type: res.syncedCount > 0 ? 'add' : 'clear',
+      title: res.syncedCount > 0
+          ? 'Sinkronisasi Selesai (${res.syncedCount})'
+          : (pos.isOnline ? 'Status Sinkronisasi' : 'Masih Offline'),
+      subtitle: res.message,
+    );
+  }
+
+  Future<void> _showOfflineQueueDialog() async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => Consumer<PosProvider>(
+        builder: (ctx, pos, _) {
+          final queue = pos.pendingOfflineTransactions;
+          return Dialog(
+            backgroundColor: AppColors.cream50,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520, maxHeight: 560),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          pos.isOnline ? Icons.cloud_upload : Icons.wifi_off,
+                          color: pos.isOnline
+                              ? AppColors.emerald
+                              : AppColors.danger,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Antrean Transaksi Offline (${queue.length})',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              Text(
+                                pos.isOnline
+                                    ? 'Status: ONLINE — Siap sinkron otomatis & manual'
+                                    : 'Status: OFFLINE — Menunggu koneksi internet kembali',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: pos.isOnline
+                                      ? AppColors.emerald
+                                      : AppColors.danger,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                    const Divider(),
+                    Expanded(
+                      child: queue.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'Semua transaksi sudah tersinkron ke server Supabase.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: AppColors.emerald,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            )
+                          : ListView.separated(
+                              itemCount: queue.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 8),
+                              itemBuilder: (_, idx) {
+                                final item = queue[idx];
+                                return Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border:
+                                        Border.all(color: AppColors.cream300),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            item.localInvoiceNumber,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                          Text(
+                                            formatRupiah(item.totalAmount),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 13,
+                                              color: AppColors.amberBar,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${item.customerName} • ${item.paymentMethod.toUpperCase()} • ${formatDateTime(item.createdAt)}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: AppColors.espresso600,
+                                        ),
+                                      ),
+                                      Text(
+                                        item.receiptItems
+                                            .map((i) =>
+                                                '${i.qty.toInt()}x ${i.itemName}')
+                                            .join(', '),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      if (item.lastSyncError != null)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 4),
+                                          child: Text(
+                                            'Error terakhir: ${item.lastSyncError}',
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                              color: AppColors.danger,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              await pos.checkInternetNow();
+                            },
+                            icon: const Icon(Icons.network_check, size: 16),
+                            label: const Text('Cek Koneksi'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton.icon(
+                            onPressed:
+                                (pos.isSyncingOffline || queue.isEmpty)
+                                    ? null
+                                    : _handleManualSync,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.emerald,
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: pos.isSyncingOffline
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.sync, size: 16),
+                            label: Text(
+                              pos.isSyncingOffline
+                                  ? 'Menyinkronkan...'
+                                  : 'Sinkronkan Manual (${queue.length})',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pos = context.watch<PosProvider>();
@@ -1462,6 +1679,60 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
             ),
           ),
           const SizedBox(width: 6),
+          // Status Koneksi & Tombol Sinkron Offline Manual
+          InkWell(
+            onTap: _showOfflineQueueDialog,
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: !pos.isOnline
+                    ? Colors.red.shade700
+                    : pos.pendingOfflineTransactions.isNotEmpty
+                        ? Colors.orange.shade700
+                        : AppColors.emerald,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (pos.isSyncingOffline)
+                    const SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  else
+                    Icon(
+                      !pos.isOnline
+                          ? Icons.wifi_off
+                          : pos.pendingOfflineTransactions.isNotEmpty
+                              ? Icons.sync_problem
+                              : Icons.wifi,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                  const SizedBox(width: 5),
+                  Text(
+                    !pos.isOnline
+                        ? 'OFFLINE${pos.pendingOfflineTransactions.isNotEmpty ? ' (${pos.pendingOfflineTransactions.length})' : ''}'
+                        : pos.pendingOfflineTransactions.isNotEmpty
+                            ? 'SYNC (${pos.pendingOfflineTransactions.length})'
+                            : 'ONLINE',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
           IconButton(
             tooltip: 'Pengaturan Printer Bluetooth',
             onPressed: () {
@@ -1496,6 +1767,87 @@ class _PosHomeScreenState extends State<PosHomeScreen> {
         children: [
           Column(
             children: [
+              // Banner Peringatan Offline / Antrean Sinkronisasi
+              if (!pos.isOnline || pos.pendingOfflineTransactions.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  color: !pos.isOnline
+                      ? Colors.red.shade800
+                      : Colors.orange.shade800,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        !pos.isOnline ? Icons.wifi_off : Icons.cloud_upload,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          !pos.isOnline
+                              ? 'MODE OFFLINE AKTIF — Kasir tetap bisa transaksi & cetak struk Bluetooth.${pos.pendingOfflineTransactions.isNotEmpty ? ' (${pos.pendingOfflineTransactions.length} transaksi menunggu sinkron)' : ''}'
+                              : '${pos.pendingOfflineTransactions.length} transaksi offline siap disinkronkan ke server.',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: _showOfflineQueueDialog,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text(
+                          'Lihat Antrean',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                            decoration: TextDecoration.underline,
+                            decorationColor: Colors.white,
+                          ),
+                        ),
+                      ),
+                      if (pos.pendingOfflineTransactions.isNotEmpty)
+                        ElevatedButton.icon(
+                          onPressed:
+                              pos.isSyncingOffline ? null : _handleManualSync,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: !pos.isOnline
+                                ? Colors.red.shade900
+                                : Colors.orange.shade900,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            minimumSize: Size.zero,
+                          ),
+                          icon: pos.isSyncingOffline
+                              ? const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.sync, size: 14),
+                          label: Text(
+                            pos.isSyncingOffline
+                                ? 'Sinkron...'
+                                : 'Sinkron Manual',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               // Sub-tab Strip: Kasir Aktif | Open Bill | Transaksi Hari Ini | Jasa Roasting
               Container(
                 color: Colors.white,

@@ -134,6 +134,32 @@ class _PaymentDialogState extends State<PaymentDialog> {
                 ),
               ),
               const SizedBox(height: 16),
+              if (!pos.isOnline)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.shade400),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.wifi_off, size: 18, color: Colors.amber.shade900),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'MODE OFFLINE: Transaksi akan disimpan di perangkat & otomatis sinkron saat internet menyala. Struk Bluetooth tetap tercetak.',
+                          style: TextStyle(
+                            color: Colors.amber.shade900,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (_error != null)
                 Container(
                   margin: const EdgeInsets.only(bottom: 12),

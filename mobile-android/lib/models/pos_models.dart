@@ -13,6 +13,13 @@ class StaffProfile {
 
   bool get isAdmin => role == 'admin';
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'full_name': fullName,
+        'role': role,
+        'assigned_area': assignedArea,
+      };
+
   factory StaffProfile.fromJson(Map<String, dynamic> json) {
     return StaffProfile(
       id: json['id'].toString(),
@@ -33,6 +40,12 @@ class CategoryModel {
     required this.area,
     required this.name,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'area': area,
+        'name': name,
+      };
 
   factory CategoryModel.fromJson(Map<String, dynamic> json) {
     return CategoryModel(
@@ -58,6 +71,14 @@ class ItemUnitModel {
     required this.sellPrice,
   });
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'item_id': itemId,
+        'unit_name': unitName,
+        'conversion_factor': conversionFactor,
+        'sell_price': sellPrice,
+      };
+
   factory ItemUnitModel.fromJson(Map<String, dynamic> json) {
     return ItemUnitModel(
       id: json['id'].toString(),
@@ -82,6 +103,13 @@ class ItemPriceTierModel {
     required this.pricePerUnit,
   });
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'item_id': itemId,
+        'min_qty': minQty,
+        'price_per_unit': pricePerUnit,
+      };
+
   factory ItemPriceTierModel.fromJson(Map<String, dynamic> json) {
     return ItemPriceTierModel(
       id: json['id'].toString(),
@@ -102,6 +130,12 @@ class ItemRecipeModel {
     required this.ingredientItemId,
     required this.qtyNeeded,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'ingredient_item_id': ingredientItemId,
+        'qty_needed': qtyNeeded,
+      };
 
   factory ItemRecipeModel.fromJson(Map<String, dynamic> json) {
     return ItemRecipeModel(
@@ -152,6 +186,27 @@ class PosItemModel {
     this.priceTiers = const [],
     this.recipes = const [],
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'area': area,
+        'item_type': itemType,
+        'sku': sku,
+        'barcode': barcode,
+        'name': name,
+        'category_id': categoryId,
+        'category': categoryName != null ? {'name': categoryName} : null,
+        'base_unit': baseUnit,
+        'buy_price': buyPrice,
+        'sell_price': sellPrice,
+        'stock_qty': stockQty,
+        'min_stock_alert': minStockAlert,
+        'track_stock': trackStock,
+        'is_active': isActive,
+        'units': units.map((u) => u.toJson()).toList(),
+        'price_tiers': priceTiers.map((t) => t.toJson()).toList(),
+        'recipes': recipes.map((r) => r.toJson()).toList(),
+      };
 
   factory PosItemModel.fromJson(Map<String, dynamic> json) {
     final catObj = json['category'] as Map<String, dynamic>?;
@@ -398,6 +453,17 @@ class TransactionItemModel {
     required this.itemNotes,
   });
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'item_id': itemId,
+        'item': {'name': itemName, 'area': itemArea},
+        'unit_name': unitName,
+        'qty': qty,
+        'unit_price': unitPrice,
+        'subtotal': subtotal,
+        'item_notes': itemNotes,
+      };
+
   factory TransactionItemModel.fromJson(Map<String, dynamic> json) {
     final itemObj = json['item'] as Map<String, dynamic>?;
     return TransactionItemModel(
@@ -431,6 +497,7 @@ class TransactionModel {
   final String createdAt;
   final List<TransactionItemModel> items;
   final List<TransactionItemModel>? unprintedBarItems;
+  final bool isOfflinePending;
 
   const TransactionModel({
     required this.id,
@@ -449,6 +516,7 @@ class TransactionModel {
     required this.createdAt,
     required this.items,
     this.unprintedBarItems,
+    this.isOfflinePending = false,
   });
 
   TransactionModel copyWithUnprintedBarItems(
@@ -470,8 +538,28 @@ class TransactionModel {
       createdAt: createdAt,
       items: items,
       unprintedBarItems: deltaItems,
+      isOfflinePending: isOfflinePending,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'area': area,
+        'invoice_number': invoiceNumber,
+        'cashier': {'full_name': cashierName},
+        'customer_name': customerName,
+        'order_type': orderType,
+        'subtotal': subtotal,
+        'discount': discount,
+        'total_amount': totalAmount,
+        'payment_method': paymentMethod,
+        'amount_paid': amountPaid,
+        'change_amount': changeAmount,
+        'notes': notes,
+        'created_at': createdAt,
+        'items': items.map((i) => i.toJson()).toList(),
+        'is_offline_pending': isOfflinePending,
+      };
 
   factory TransactionModel.fromJson(Map<String, dynamic> json) {
     final cashierObj = json['cashier'] as Map<String, dynamic>?;
@@ -495,6 +583,7 @@ class TransactionModel {
           .map(
               (e) => TransactionItemModel.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
+      isOfflinePending: json['is_offline_pending'] == true,
     );
   }
 }
@@ -600,6 +689,16 @@ class CashierShiftModel {
     }
   }
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'area': area,
+        'cashier_name': cashierName,
+        'status': status,
+        'starting_cash': startingCash,
+        'checkin_face_photo': checkinFacePhoto,
+        'checked_in_at': checkedInAt,
+      };
+
   factory CashierShiftModel.fromJson(Map<String, dynamic> json) {
     return CashierShiftModel(
       id: (json['id'] ?? '').toString(),
@@ -672,4 +771,139 @@ class SettlementRecapModel {
     required this.cashVariance,
     required this.closingNotes,
   });
+}
+
+class PendingOfflineTransaction {
+  final String localId;
+  final String localInvoiceNumber;
+  final String area;
+  final String cashierId;
+  final String cashierName;
+  final String customerName;
+  final String orderType;
+  final double subtotal;
+  final double discount;
+  final double totalAmount;
+  final String paymentMethod;
+  final double amountPaid;
+  final double changeAmount;
+  final String notes;
+  final String createdAt;
+  final List<Map<String, dynamic>> rpcItems;
+  final List<TransactionItemModel> receiptItems;
+  final String? lastSyncError;
+
+  const PendingOfflineTransaction({
+    required this.localId,
+    required this.localInvoiceNumber,
+    required this.area,
+    required this.cashierId,
+    required this.cashierName,
+    required this.customerName,
+    required this.orderType,
+    required this.subtotal,
+    required this.discount,
+    required this.totalAmount,
+    required this.paymentMethod,
+    required this.amountPaid,
+    required this.changeAmount,
+    required this.notes,
+    required this.createdAt,
+    required this.rpcItems,
+    required this.receiptItems,
+    this.lastSyncError,
+  });
+
+  PendingOfflineTransaction copyWithError(String? err) {
+    return PendingOfflineTransaction(
+      localId: localId,
+      localInvoiceNumber: localInvoiceNumber,
+      area: area,
+      cashierId: cashierId,
+      cashierName: cashierName,
+      customerName: customerName,
+      orderType: orderType,
+      subtotal: subtotal,
+      discount: discount,
+      totalAmount: totalAmount,
+      paymentMethod: paymentMethod,
+      amountPaid: amountPaid,
+      changeAmount: changeAmount,
+      notes: notes,
+      createdAt: createdAt,
+      rpcItems: rpcItems,
+      receiptItems: receiptItems,
+      lastSyncError: err,
+    );
+  }
+
+  TransactionModel toTransactionModel() {
+    return TransactionModel(
+      id: localId,
+      area: area,
+      invoiceNumber: localInvoiceNumber,
+      cashierName: cashierName,
+      customerName: customerName,
+      orderType: orderType,
+      subtotal: subtotal,
+      discount: discount,
+      totalAmount: totalAmount,
+      paymentMethod: paymentMethod,
+      amountPaid: amountPaid,
+      changeAmount: changeAmount,
+      notes: notes,
+      createdAt: createdAt,
+      items: receiptItems,
+      isOfflinePending: true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'local_id': localId,
+        'local_invoice_number': localInvoiceNumber,
+        'area': area,
+        'cashier_id': cashierId,
+        'cashier_name': cashierName,
+        'customer_name': customerName,
+        'order_type': orderType,
+        'subtotal': subtotal,
+        'discount': discount,
+        'total_amount': totalAmount,
+        'payment_method': paymentMethod,
+        'amount_paid': amountPaid,
+        'change_amount': changeAmount,
+        'notes': notes,
+        'created_at': createdAt,
+        'rpc_items': rpcItems,
+        'receipt_items': receiptItems.map((i) => i.toJson()).toList(),
+        'last_sync_error': lastSyncError,
+      };
+
+  factory PendingOfflineTransaction.fromJson(Map<String, dynamic> json) {
+    final rawRpc = (json['rpc_items'] as List?) ?? [];
+    final rawItems = (json['receipt_items'] as List?) ?? [];
+    return PendingOfflineTransaction(
+      localId: (json['local_id'] ?? '').toString(),
+      localInvoiceNumber: (json['local_invoice_number'] ?? '').toString(),
+      area: (json['area'] ?? 'bar').toString(),
+      cashierId: (json['cashier_id'] ?? '').toString(),
+      cashierName: (json['cashier_name'] ?? 'Kasir').toString(),
+      customerName: (json['customer_name'] ?? 'Pelanggan Umum').toString(),
+      orderType: (json['order_type'] ?? 'dine_in').toString(),
+      subtotal: _toDouble(json['subtotal'], 0),
+      discount: _toDouble(json['discount'], 0),
+      totalAmount: _toDouble(json['total_amount'], 0),
+      paymentMethod: (json['payment_method'] ?? 'cash').toString(),
+      amountPaid: _toDouble(json['amount_paid'], 0),
+      changeAmount: _toDouble(json['change_amount'], 0),
+      notes: (json['notes'] ?? '').toString(),
+      createdAt: (json['created_at'] ?? '').toString(),
+      rpcItems: rawRpc.map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+      receiptItems: rawItems
+          .map(
+              (e) => TransactionItemModel.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      lastSyncError: json['last_sync_error']?.toString(),
+    );
+  }
 }

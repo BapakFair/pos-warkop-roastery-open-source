@@ -880,6 +880,64 @@ class _ShiftSettlementDialogState extends State<ShiftSettlementDialog> {
                         ),
                       ),
                     ),
+                  if (pos.pendingOfflineTransactions.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.orange.shade400),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'Perhatian: Ada ${pos.pendingOfflineTransactions.length} transaksi offline belum tersinkron ke server. Sinkronkan terlebih dahulu agar masuk ke pembukuan Settlement di database.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.orange.shade900,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ElevatedButton.icon(
+                            onPressed: pos.isSyncingOffline
+                                ? null
+                                : () async {
+                                    final res = await pos
+                                        .syncOfflineTransactions();
+                                    if (mounted) {
+                                      setState(() {
+                                        _error = res.remainingCount > 0
+                                            ? res.message
+                                            : null;
+                                      });
+                                    }
+                                  },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.orange.shade800,
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: pos.isSyncingOffline
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.sync, size: 16),
+                            label: Text(
+                              pos.isSyncingOffline
+                                  ? 'Menyinkronkan...'
+                                  : 'Sinkronkan ${pos.pendingOfflineTransactions.length} Transaksi Offline',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(

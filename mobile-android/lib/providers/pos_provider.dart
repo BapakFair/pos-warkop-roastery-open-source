@@ -1,16 +1,30 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/config.dart';
 import '../models/pos_models.dart';
 import '../services/supabase_pos_service.dart';
 
 class PosProvider extends ChangeNotifier {
-  static const _openBillsPrefKey = 'kopi_rahayu_open_bills_v1';
+  static const _openBillsPrefKey = 'pos_warkop_open_bills_v1';
+  static const _offlineQueuePrefKey = 'pos_warkop_offline_queue_v1';
+  static const _cachePrefKey = 'pos_warkop_pos_cache_v1';
   final SupabasePosService _service = SupabasePosService();
 
   StaffProfile? profile;
   bool isLoading = false;
   String? errorMessage;
+
+  // Offline-First & Auto-Sync State
+  bool isOnline = true;
+  bool isSyncingOffline = false;
+  String? lastSyncMessage;
+  List<PendingOfflineTransaction> pendingOfflineTransactions = [];
+  List<TransactionModel> _serverTodayTransactions = [];
+  Timer? _connectivityTimer;
+  void Function(String title, String subtitle)? onAutoSyncComplete;
 
   // Active Area ('bar' | 'roastery') & Active Main Tab ('pos' | 'history' | 'roasting')
   String activeArea = 'bar';
@@ -103,6 +117,165 @@ class PosProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _loadOfflineQueueFromPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_offlineQueuePrefKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List;
+        pendingOfflineTransactions = decoded
+            .map((e) => PendingOfflineTransaction.fromJson(
+                Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistOfflineQueue() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = jsonEncode(
+          pendingOfflineTransactions.map((t) => t.toJson()).toList());
+      await prefs.setString(_offlineQueuePrefKey, encoded);
+    } catch (_) {}
+  }
+
+  Future<void> _saveCacheSnapshot() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = {
+        'saved_at': DateTime.now().toIso8601String(),
+        'profile': profile?.toJson(),
+        'items': allItems.map((i) => i.toJson()).toList(),
+        'categories': allCategories.map((c) => c.toJson()).toList(),
+        'today_transactions':
+            _serverTodayTransactions.map((t) => t.toJson()).toList(),
+        'active_bar_shift': activeBarShift?.toJson(),
+      };
+      await prefs.setString(_cachePrefKey, jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  Future<bool> _loadCacheSnapshot() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cachePrefKey);
+      if (raw == null || raw.isEmpty) return false;
+      final map = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+
+      if (profile == null && map['profile'] is Map) {
+        profile = StaffProfile.fromJson(
+            Map<String, dynamic>.from(map['profile'] as Map));
+      }
+      if (allItems.isEmpty && map['items'] is List) {
+        allItems = (map['items'] as List)
+            .map((e) => PosItemModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+      if (allCategories.isEmpty && map['categories'] is List) {
+        allCategories = (map['categories'] as List)
+            .map((e) => CategoryModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+      if (_serverTodayTransactions.isEmpty &&
+          map['today_transactions'] is List) {
+        _serverTodayTransactions = (map['today_transactions'] as List)
+            .map((e) =>
+                TransactionModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+      if (activeBarShift == null && map['active_bar_shift'] is Map) {
+        activeBarShift = CashierShiftModel.fromJson(
+            Map<String, dynamic>.from(map['active_bar_shift'] as Map));
+      }
+      return allItems.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _rebuildTodayTransactions() {
+    final pendingModels = pendingOfflineTransactions
+        .map((p) => p.toTransactionModel())
+        .toList();
+    todayTransactions = [...pendingModels, ..._serverTodayTransactions];
+  }
+
+  bool _isNetworkError(Object e) {
+    if (e is SocketException ||
+        e is TimeoutException ||
+        e is HandshakeException) {
+      return true;
+    }
+    final s = e.toString().toLowerCase();
+    return s.contains('socketexception') ||
+        s.contains('clientexception') ||
+        s.contains('failed host lookup') ||
+        s.contains('network is unreachable') ||
+        s.contains('connection refused') ||
+        s.contains('connection reset') ||
+        s.contains('connection closed') ||
+        s.contains('timed out') ||
+        s.contains('timeoutexception') ||
+        s.contains('software caused connection abort');
+  }
+
+  Future<bool> checkInternetNow() async {
+    try {
+      final parsedHost = Uri.tryParse(SupabaseConfig.url)?.host ?? '';
+      final lookupHost = (parsedHost.isNotEmpty &&
+              !parsedHost.contains('YOUR_PROJECT_ID'))
+          ? parsedHost
+          : 'supabase.co';
+      final result = await InternetAddress.lookup(lookupHost)
+          .timeout(const Duration(seconds: 3));
+      final online = result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+      if (online != isOnline) {
+        isOnline = online;
+        notifyListeners();
+      }
+      return online;
+    } catch (_) {
+      if (isOnline) {
+        isOnline = false;
+        notifyListeners();
+      }
+      return false;
+    }
+  }
+
+  void startConnectivityMonitor() {
+    _connectivityTimer?.cancel();
+    _connectivityTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) async {
+        final wasOffline = !isOnline;
+        final onlineNow = await checkInternetNow();
+        if (onlineNow &&
+            pendingOfflineTransactions.isNotEmpty &&
+            !isSyncingOffline) {
+          final res = await syncOfflineTransactions(silent: true);
+          if (res.syncedCount > 0 && onAutoSyncComplete != null) {
+            onAutoSyncComplete!(
+              'Auto-Sync Berhasil (${res.syncedCount} Transaksi)',
+              res.remainingCount == 0
+                  ? 'Semua transaksi offline telah masuk ke server.'
+                  : 'Sisa ${res.remainingCount} transaksi belum tersinkron.',
+            );
+          }
+        } else if (wasOffline && onlineNow) {
+          await loadAllData();
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _connectivityTimer?.cancel();
+    super.dispose();
+  }
+
   void setArea(String area, {bool switchToPos = true}) {
     activeArea = area;
     if (switchToPos) {
@@ -123,22 +296,40 @@ class PosProvider extends ChangeNotifier {
     isLoading = true;
     errorMessage = null;
     notifyListeners();
+    await _loadOpenBillsFromPrefs();
+    await _loadOfflineQueueFromPrefs();
     try {
-      profile = await _service.fetchCurrentProfile();
+      profile = await _service
+          .fetchCurrentProfile()
+          .timeout(const Duration(seconds: 12));
       final results = await Future.wait([
         _service.fetchItems(),
         _service.fetchCategories(),
         _service.fetchTodayTransactions(),
         _service.fetchRoastingBatches(),
-      ]);
+      ]).timeout(const Duration(seconds: 15));
       allItems = results[0] as List<PosItemModel>;
       allCategories = results[1] as List<CategoryModel>;
-      todayTransactions = results[2] as List<TransactionModel>;
+      _serverTodayTransactions = results[2] as List<TransactionModel>;
       roastingBatches = results[3] as List<RoastingBatchModel>;
-      activeBarShift = await _service.fetchActiveOpenShift('bar');
-      await _loadOpenBillsFromPrefs();
+      activeBarShift = await _service
+          .fetchActiveOpenShift('bar')
+          .timeout(const Duration(seconds: 10));
+      isOnline = true;
+      _rebuildTodayTransactions();
+      await _saveCacheSnapshot();
     } catch (e) {
-      errorMessage = e.toString();
+      if (_isNetworkError(e)) {
+        isOnline = false;
+        final hasCache = await _loadCacheSnapshot();
+        _rebuildTodayTransactions();
+        if (!hasCache) {
+          errorMessage =
+              'Internet terputus dan belum ada cache katalog lokal. Hubungkan internet sekali untuk memuat menu.';
+        }
+      } else {
+        errorMessage = e.toString();
+      }
     } finally {
       isLoading = false;
       notifyListeners();
@@ -419,8 +610,24 @@ class PosProvider extends ChangeNotifier {
     required String paymentMethod,
     required double amountPaid,
   }) async {
-    final prof = profile ?? await _service.fetchCurrentProfile();
-    if (prof == null) throw Exception('Sesi login tidak ditemukan.');
+    StaffProfile? prof = profile;
+    if (prof == null && isOnline) {
+      try {
+        prof = await _service
+            .fetchCurrentProfile()
+            .timeout(const Duration(seconds: 8));
+        profile = prof;
+      } catch (e) {
+        if (_isNetworkError(e)) isOnline = false;
+      }
+    }
+    if (prof == null) {
+      await _loadCacheSnapshot();
+      prof = profile;
+    }
+    if (prof == null) {
+      throw Exception('Sesi login tidak ditemukan.');
+    }
 
     // Auto-Delta: jika ada item yang sudah pernah dicetak via Open Bill,
     // hitung selisih item yang belum dicetak ke Bar sebelum keranjang dikosongkan.
@@ -437,6 +644,7 @@ class PosProvider extends ChangeNotifier {
               id: l.lineId,
               itemId: l.item.id,
               itemName: l.item.name,
+              itemArea: l.item.area,
               unitName: l.unitName,
               qty: delta.toDouble(),
               unitPrice: l.unitPrice,
@@ -448,20 +656,200 @@ class PosProvider extends ChangeNotifier {
       }
     }
 
-    final trx = await _service.processCheckout(
-      profile: prof,
-      area: checkoutArea,
-      customerName: currentCustomerName,
-      orderType: currentOrderType,
-      discount: currentDiscount,
+    final snapshotLines = List<CartLine>.from(currentCart);
+    final snapArea = checkoutArea;
+    final snapCustomer = currentCustomerName;
+    final snapOrderType = currentOrderType;
+    final snapDiscount = currentDiscount;
+    final snapNotes = currentOrderNotes;
+    final snapSubtotal = subtotal;
+    final snapTotal = totalAmount;
+
+    if (isOnline) {
+      try {
+        final trx = await _service.processCheckout(
+          profile: prof,
+          area: snapArea,
+          customerName: snapCustomer,
+          orderType: snapOrderType,
+          discount: snapDiscount,
+          paymentMethod: paymentMethod,
+          amountPaid: amountPaid,
+          notes: snapNotes,
+          lines: snapshotLines,
+        );
+        clearCurrentCart();
+        await loadAllData();
+        return trx.copyWithUnprintedBarItems(unprintedBarItems);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        isOnline = false;
+      }
+    }
+
+    // MODE OFFLINE: simpan ke antrean lokal agar kasir tetap jalan & bisa cetak struk Bluetooth
+    final now = DateTime.now();
+    final dateTag =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    final timeTag =
+        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    final areaTag = snapArea == 'roastery' ? 'RST' : 'BAR';
+    final localInv = 'OFFLINE-$areaTag-$dateTag-$timeTag';
+    final localId = 'offline_${now.millisecondsSinceEpoch}';
+
+    final rpcItems = snapshotLines.map((line) {
+      final combinedNotes = [
+        if (line.combinedNotesForReceipt.isNotEmpty)
+          line.combinedNotesForReceipt,
+        if (line.packagingName != null && line.packagingName!.isNotEmpty)
+          'Kemasan: ${line.packagingName}',
+      ].join(' • ');
+
+      return {
+        'item_id': line.item.id,
+        'unit_name': line.unitName,
+        'qty': line.qty,
+        'conversion_factor': line.conversionFactor,
+        'unit_price': line.unitPrice,
+        'item_notes': combinedNotes.isEmpty ? null : combinedNotes,
+        'packaging_item_id': line.packagingItemId,
+      };
+    }).toList();
+
+    final receiptItems = snapshotLines
+        .map(
+          (l) => TransactionItemModel(
+            id: l.lineId,
+            itemId: l.item.id,
+            itemName: l.item.name,
+            itemArea: l.item.area,
+            unitName: l.unitName,
+            qty: l.qty.toDouble(),
+            unitPrice: l.unitPrice,
+            subtotal: l.subtotal,
+            itemNotes: l.combinedNotesForReceipt,
+          ),
+        )
+        .toList();
+
+    final changeAmt =
+        (amountPaid - snapTotal).clamp(0, double.infinity).toDouble();
+
+    final pending = PendingOfflineTransaction(
+      localId: localId,
+      localInvoiceNumber: localInv,
+      area: snapArea,
+      cashierId: prof.id,
+      cashierName: activeBarShift?.cashierName ?? prof.fullName,
+      customerName:
+          snapCustomer.trim().isEmpty ? 'Pelanggan Umum' : snapCustomer.trim(),
+      orderType: snapOrderType,
+      subtotal: snapSubtotal,
+      discount: snapDiscount,
+      totalAmount: snapTotal,
       paymentMethod: paymentMethod,
       amountPaid: amountPaid,
-      notes: currentOrderNotes,
-      lines: List.from(currentCart),
+      changeAmount: changeAmt,
+      notes: snapNotes,
+      createdAt: now.toIso8601String(),
+      rpcItems: rpcItems,
+      receiptItems: receiptItems,
     );
+
+    pendingOfflineTransactions.insert(0, pending);
+    await _persistOfflineQueue();
     clearCurrentCart();
-    await loadAllData();
-    return trx.copyWithUnprintedBarItems(unprintedBarItems);
+    _rebuildTodayTransactions();
+    notifyListeners();
+
+    return pending
+        .toTransactionModel()
+        .copyWithUnprintedBarItems(unprintedBarItems);
+  }
+
+  Future<({int syncedCount, int remainingCount, String message})>
+      syncOfflineTransactions({bool silent = false}) async {
+    if (isSyncingOffline) {
+      return (
+        syncedCount: 0,
+        remainingCount: pendingOfflineTransactions.length,
+        message: 'Sinkronisasi sedang berjalan...',
+      );
+    }
+    if (pendingOfflineTransactions.isEmpty) {
+      return (
+        syncedCount: 0,
+        remainingCount: 0,
+        message: 'Tidak ada transaksi offline yang perlu disinkronkan.',
+      );
+    }
+
+    isSyncingOffline = true;
+    notifyListeners();
+
+    final onlineNow = await checkInternetNow();
+    if (!onlineNow) {
+      isSyncingOffline = false;
+      const msg =
+          'Internet masih offline. Transaksi tetap aman tersimpan di perangkat.';
+      lastSyncMessage = msg;
+      notifyListeners();
+      return (
+        syncedCount: 0,
+        remainingCount: pendingOfflineTransactions.length,
+        message: msg,
+      );
+    }
+
+    int synced = 0;
+    final queueCopy = List<PendingOfflineTransaction>.from(
+        pendingOfflineTransactions.reversed);
+
+    for (final item in queueCopy) {
+      try {
+        await _service.syncPendingOfflineTransaction(
+          pending: item,
+          profile: profile,
+        );
+        pendingOfflineTransactions
+            .removeWhere((p) => p.localId == item.localId);
+        await _persistOfflineQueue();
+        synced++;
+      } catch (e) {
+        final idx = pendingOfflineTransactions
+            .indexWhere((p) => p.localId == item.localId);
+        if (idx >= 0) {
+          pendingOfflineTransactions[idx] = item.copyWithError(
+            e.toString().replaceAll('Exception: ', ''),
+          );
+          await _persistOfflineQueue();
+        }
+        if (_isNetworkError(e)) {
+          isOnline = false;
+          break;
+        }
+      }
+    }
+
+    isSyncingOffline = false;
+    final rem = pendingOfflineTransactions.length;
+    final msg = synced > 0
+        ? (rem == 0
+            ? '✓ $synced transaksi offline berhasil disinkronkan ke server!'
+            : '✓ $synced tersinkron, sisa $rem transaksi masih antre.')
+        : (rem > 0
+            ? 'Sinkronisasi gagal untuk $rem transaksi. Cek koneksi atau coba lagi.'
+            : 'Semua transaksi sudah sinkron.');
+    lastSyncMessage = msg;
+
+    if (synced > 0) {
+      await loadAllData();
+    } else {
+      _rebuildTodayTransactions();
+      notifyListeners();
+    }
+
+    return (syncedCount: synced, remainingCount: rem, message: msg);
   }
 
   Future<String> submitVoid(TransactionModel trx, String reason) async {
