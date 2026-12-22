@@ -1,5 +1,26 @@
 # Changelog — POS Warkop & Roastery (Open Source)
 
+## [1.2.2] - 2026-12-22
+### Added — Mode Transaksi Offline-First, Cache Lokal, Auto-Sync, & Sinkron Manual (Web & Android)
+- **Android POS (`mobile-android/`):**
+  - **Cache Katalog & Shift Lokal:** Menyimpan snapshot katalog (menu, varian harga, resep, kategori), profil kasir, transaksi hari ini, dan shift aktif di `SharedPreferences` agar kasir tetap bisa beroperasi saat internet kedai terputus total.
+  - **Antrean Transaksi Offline (`PendingOfflineTransaction`):** Saat internet mati atau koneksi ke server timeout (12 detik), checkout otomatis tersimpan aman di perangkat dengan invoice lokal `OFFLINE-BAR-...` / `OFFLINE-RST-...` sambil tetap mencetak struk pelanggan & Order Bar Auto-Delta ke printer thermal Bluetooth.
+  - **Auto-Sync & Sinkron Manual:** Monitor koneksi otomatis setiap 15 detik berbasis host Supabase; begitu online kembali, antrean otomatis disinkronkan secara FIFO tanpa double-sync dengan penanda waktu asli (`[OFFLINE-SYNC | Ref: ... | Waktu Asli: ...]`). Dilengkapi badge status **ONLINE / OFFLINE / SYNC (N)**, banner peringatan, dialog antrean offline + tombol **Sinkron Manual**, serta proteksi sinkronisasi sebelum Settlement Closing.
+- **Web POS (`web/`):**
+  - **Antrean `localStorage` (`src/lib/offline-pos.ts` & `PosClient.tsx`):** Fallback checkout otomatis saat `!navigator.onLine` atau error jaringan; modal cetak struk tetap terbuka dan transaksi offline langsung masuk ke riwayat hari ini & preview Settlement Closing.
+  - **Auto-Sync & Sinkron Manual:** Listener event `online`/`offline` browser + cek berkala 20 detik, banner status koneksi, modal daftar antrean offline, dan tombol **Sinkron Manual**.
+- **Output Rilis:** `POS-Warkop-Roastery-v1.2.2.apk`.
+
+## [1.1.2] - 2026-12-19
+### Fixed — Pemisahan Pembukuan Settlement Closing Per-Item untuk Transaksi Campuran (BAR + ROASTERY)
+- Memperbaiki rekap Settlement Closing (Web & Android) agar memecah omzet, metode pembayaran (CASH / TRANSFER / QRIS), serta jumlah item berdasarkan **`item.area` masing-masing baris produk**, bukan hanya area header transaksi.
+- Dalam 1 transaksi campuran (minuman Bar + produk Roastery dalam satu bill), produk Roastery otomatis masuk ke **[2. PENJUALAN ROASTERY]** dan minuman masuk ke **[1. PENJUALAN BAR (KEDAI)]** dengan alokasi proporsional jika ada diskon, sementara **[TOTAL GABUNGAN HARIAN]** tetap menghitung jumlah transaksi unik tanpa dobel.
+
+## [1.0.2] - 2026-12-16
+### Fixed — Stabilitas Build CI/CD GitHub Actions (Android APK)
+- Menambahkan **Google Maven Central Mirror** di `settings.gradle.kts` & `build.gradle.kts` serta caching Gradle (`gradle/actions/setup-gradle`) untuk mencegah error `HTTP 429 Too Many Requests` dari Maven Central saat build otomatis.
+- Membersihkan skrip `init.d` yang tidak kompatibel dengan Gradle 9.5 dan memperbarui seluruh GitHub Actions ke versi kompatibel Node.js 24.
+
 ## [1.0.1] - 2026-12-16
 ### Fixed — Settlement Closing Harian Terbagi 2 Bagian (BAR & ROASTERY) dalam 1 Cetakan
 - Memperbaiki Settlement Closing (Web & Android Bluetooth ESC/POS) agar mencakup seluruh transaksi **BAR + ROASTERY** sejak waktu Check-In (termasuk pembayaran QRIS / Transfer / Cash Roastery).
